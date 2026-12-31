@@ -1,4 +1,4 @@
-# MC-MMD-rust
+# MC-MMD-rust (项目已迁移至[cff1028/MMD-Skin](https://github.com/cff1028/MMD-Skin))
 
 在 Minecraft 1.20.1 中实现 MMD（MikuMikuDance）模型渲染和物理模拟的 Mod。
 
