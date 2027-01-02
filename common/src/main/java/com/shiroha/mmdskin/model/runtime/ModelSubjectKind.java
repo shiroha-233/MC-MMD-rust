@@ -8,5 +8,6 @@ public enum ModelSubjectKind {
     SCENE,
     STAGE,
     PAPERDOLL,
+    VFX_PROP,
     OTHER
 }

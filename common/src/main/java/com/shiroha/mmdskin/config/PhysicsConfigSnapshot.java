@@ -7,6 +7,7 @@ public record PhysicsConfigSnapshot(
         boolean enabled,
         float gravityY,
         float physicsFps,
+        int solverIterations,
         int maxSubstepCount,
         float inertiaStrength,
         float maxLinearVelocity,
@@ -16,6 +17,11 @@ public record PhysicsConfigSnapshot(
         boolean collisionEnabled,
         PhysicsCollisionStabilityMode collisionStabilityMode,
         float staticColliderScale,
+        boolean autoUpperBodyColliders,
+        boolean autoLowerBodyColliders,
+        boolean groundCollisionEnabled,
+        boolean blockCollisionEnabled,
+        boolean footIkEnabled,
         boolean debugLog) {
 
     public static PhysicsConfigSnapshot from(ConfigData data) {
@@ -24,6 +30,7 @@ public record PhysicsConfigSnapshot(
                 data.physicsEnabled,
                 data.physicsGravityY,
                 data.physicsFps,
+                data.physicsSolverIterations,
                 data.physicsMaxSubstepCount,
                 data.physicsInertiaStrength,
                 data.physicsMaxLinearVelocity,
@@ -35,6 +42,11 @@ public record PhysicsConfigSnapshot(
                         data.physicsCollisionStabilityMode,
                         PhysicsCollisionStabilityMode.STABLE),
                 data.physicsStaticColliderScale,
+                data.physicsAutoUpperBodyColliders,
+                data.physicsAutoLowerBodyColliders,
+                data.physicsGroundCollisionEnabled,
+                data.physicsBlockCollisionEnabled,
+                data.physicsFootIkEnabled,
                 data.physicsDebugLog);
     }
 
@@ -44,6 +56,7 @@ public record PhysicsConfigSnapshot(
                 ConfigManager.isPhysicsEnabled(),
                 ConfigManager.getPhysicsGravityY(),
                 ConfigManager.getPhysicsFps(),
+                ConfigManager.getPhysicsSolverIterations(),
                 ConfigManager.getPhysicsMaxSubstepCount(),
                 ConfigManager.getPhysicsInertiaStrength(),
                 ConfigManager.getPhysicsMaxLinearVelocity(),
@@ -53,6 +66,11 @@ public record PhysicsConfigSnapshot(
                 ConfigManager.isPhysicsCollisionEnabled(),
                 ConfigManager.getPhysicsCollisionStabilityMode(),
                 ConfigManager.getPhysicsStaticColliderScale(),
+                ConfigManager.isPhysicsAutoUpperBodyColliders(),
+                ConfigManager.isPhysicsAutoLowerBodyColliders(),
+                ConfigManager.isPhysicsGroundCollisionEnabled(),
+                ConfigManager.isPhysicsBlockCollisionEnabled(),
+                ConfigManager.isPhysicsFootIkEnabled(),
                 ConfigManager.isPhysicsDebugLog());
     }
 }

@@ -317,6 +317,7 @@ mod tests {
             position: Vec3::new(x, y, z),
             normal: Vec3::Z,
             uv: glam::Vec2::ZERO,
+            edge_scale: 1.0,
         }
     }
 

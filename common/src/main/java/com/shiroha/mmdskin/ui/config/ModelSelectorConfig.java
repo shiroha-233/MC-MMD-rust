@@ -25,6 +25,8 @@ public class ModelSelectorConfig {
     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
     private final File configFile;
     private ConfigData data;
+    private long lastSaveTime = 0;
+    private static final long SAVE_COOLDOWN = 1000;
 
     private ModelSelectorConfig() {
         this(PathConstants.getModelSelectorConfigFile());
@@ -70,21 +72,21 @@ public class ModelSelectorConfig {
                     if (retryCount >= maxRetries) {
                         logger.error("配置加载失败，使用默认配置", e);
                         data = new ConfigData();
-                        saveInternal();
+                        saveInternal(true);
                     }
                 }
             }
         } else {
             data = new ConfigData();
-            saveInternal();
+            saveInternal(true);
         }
     }
 
     public synchronized void save() {
-        saveInternal();
+        saveInternal(false);
     }
 
-    /** 保存女仆本地偏好，并在磁盘替换失败时向调用方报错。 */
+    /** 保存女仆本地偏好时绕过玩家配置的一秒冷却，并在磁盘替换失败时向调用方报错。 */
     public synchronized void setMaidModelPreference(UUID maidUUID, String modelName) {
         if (maidUUID == null || modelName == null || modelName.isBlank()) {
             throw new IllegalArgumentException("女仆 UUID 和模型名不能为空");
@@ -133,16 +135,17 @@ public class ModelSelectorConfig {
     private void saveForced() {
         ensureData();
         writeConfigAtomically();
+        lastSaveTime = System.currentTimeMillis();
     }
 
-    private void saveInternal() {
-
+    private void saveInternal(boolean force) {
         int retryCount = 0;
         int maxRetries = 3;
 
         while (retryCount < maxRetries) {
             try {
                 writeConfigAtomically();
+                lastSaveTime = System.currentTimeMillis();
                 logger.debug("模型选择配置保存成功");
                 return;
             } catch (Exception e) {
@@ -255,8 +258,57 @@ public class ModelSelectorConfig {
 
     public void setPlayerModelByUuid(java.util.UUID playerUuid, String modelName) {
         if (playerUuid != null) {
-            setPlayerModel(playerUuid.toString(), modelName);
+            setPlayerModelBinding(playerUuid, null, true, modelName, getLocalPlayerUuid(), getLocalPlayerName());
         }
+    }
+
+    /** 原子切换玩家绑定键，避免节流跳过第二次保存。 */
+    public void setPlayerModelBinding(UUID playerUuid, String playerName, boolean bindByUuid, String modelName) {
+        setPlayerModelBinding(playerUuid, playerName, bindByUuid, modelName,
+                getLocalPlayerUuid(), getLocalPlayerName());
+    }
+
+    synchronized void setPlayerModelBinding(UUID playerUuid, String playerName, boolean bindByUuid,
+                                            String modelName, UUID localPlayerUuid, String localPlayerName) {
+        ensureData();
+        String normalizedModel = modelName == null || modelName.isBlank()
+                ? UIConstants.DEFAULT_MODEL_NAME : modelName;
+        boolean useUuid = bindByUuid && playerUuid != null;
+        String nameKey = playerName == null || playerName.isBlank() ? null : playerName;
+
+        if (UIConstants.DEFAULT_MODEL_NAME.equals(normalizedModel)) {
+            if (playerUuid != null) data.playerModels.remove(playerUuid.toString());
+            if (nameKey != null) data.playerModels.remove(nameKey);
+        } else if (useUuid) {
+            data.playerModels.put(playerUuid.toString(), normalizedModel);
+            if (nameKey != null) data.playerModels.remove(nameKey);
+        } else if (nameKey != null) {
+            data.playerModels.put(nameKey, normalizedModel);
+            if (playerUuid != null) data.playerModels.remove(playerUuid.toString());
+        } else if (playerUuid != null) {
+            data.playerModels.put(playerUuid.toString(), normalizedModel);
+        } else {
+            return;
+        }
+
+        saveInternal(true);
+        boolean localUuidMatch = playerUuid != null && playerUuid.equals(localPlayerUuid);
+        boolean localNameMatch = nameKey != null && nameKey.equals(localPlayerName);
+        if (useUuid ? localUuidMatch : (localUuidMatch || localNameMatch)) {
+            UUID broadcastUuid = localUuidMatch ? playerUuid : localPlayerUuid;
+            String effectiveModel = getPlayerModelByUuidOrName(localPlayerUuid, localPlayerName);
+            PlayerModelSyncService.broadcastLocalModelSelection(broadcastUuid, effectiveModel);
+        }
+    }
+
+    private static UUID getLocalPlayerUuid() {
+        net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
+        return minecraft.player == null ? null : minecraft.player.getUUID();
+    }
+
+    private static String getLocalPlayerName() {
+        net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
+        return minecraft.player == null ? null : minecraft.player.getName().getString();
     }
 
     public void setPlayerModel(String playerName, String modelName) {
@@ -272,7 +324,10 @@ public class ModelSelectorConfig {
         data.playerModels.put(playerName, modelName);
         save();
 
-        broadcastLocalModelIfBound(playerName);
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc.player != null && mc.player.getName().getString().equals(playerName)) {
+            PlayerModelSyncService.broadcastLocalModelSelection(mc.player.getUUID(), modelName);
+        }
     }
 
     public String getRawModel(String key) {

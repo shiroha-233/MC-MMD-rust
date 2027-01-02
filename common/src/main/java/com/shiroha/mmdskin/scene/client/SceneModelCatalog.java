@@ -80,31 +80,45 @@ public final class SceneModelCatalog {
         FileFilter pmxFilter = file -> file.isFile() && file.getName().toLowerCase().endsWith(".pmx");
         FileFilter pmdFilter = file -> file.isFile() && file.getName().toLowerCase().endsWith(".pmd");
         FileFilter vrmFilter = file -> file.isFile() && file.getName().toLowerCase().endsWith(".vrm");
+        FileFilter glbFilter = file -> file.isFile() && file.getName().toLowerCase().endsWith(".glb");
+        FileFilter gltfFilter = file -> file.isFile() && file.getName().toLowerCase().endsWith(".gltf");
 
         File[] pmxFiles = dir.listFiles(pmxFilter);
         if (pmxFiles != null && pmxFiles.length > 0) {
             File selectedFile = pickPreferredModelFile(pmxFiles);
-            return buildModelInfo(dir, selectedFile, false, false);
+            return buildModelInfo(dir, selectedFile, false, false, false);
         }
 
         File[] pmdFiles = dir.listFiles(pmdFilter);
         if (pmdFiles != null && pmdFiles.length > 0) {
             File selectedFile = pickPreferredModelFile(pmdFiles);
-            return buildModelInfo(dir, selectedFile, true, false);
+            return buildModelInfo(dir, selectedFile, true, false, false);
         }
 
         File[] vrmFiles = dir.listFiles(vrmFilter);
         if (vrmFiles != null && vrmFiles.length > 0) {
             File selectedFile = pickPreferredModelFile(vrmFiles);
-            return buildModelInfo(dir, selectedFile, false, true);
+            return buildModelInfo(dir, selectedFile, false, true, false);
+        }
+
+        File[] glbFiles = dir.listFiles(glbFilter);
+        if (glbFiles != null && glbFiles.length > 0) {
+            File selectedFile = pickPreferredModelFile(glbFiles);
+            return buildModelInfo(dir, selectedFile, false, false, true);
+        }
+
+        File[] gltfFiles = dir.listFiles(gltfFilter);
+        if (gltfFiles != null && gltfFiles.length > 0) {
+            File selectedFile = pickPreferredModelFile(gltfFiles);
+            return buildModelInfo(dir, selectedFile, false, false, true);
         }
 
         return null;
     }
 
-    private ModelCatalogEntry buildModelInfo(File folder, File modelFile, boolean isPmd, boolean isVrm) {
+    private ModelCatalogEntry buildModelInfo(File folder, File modelFile, boolean isPmd, boolean isVrm, boolean isGltf) {
         return new ModelCatalogEntry(folder.getName(), folder.getAbsolutePath(),
-                modelFile.getAbsolutePath(), modelFile.getName(), isPmd, isVrm, modelFile.length());
+                modelFile.getAbsolutePath(), modelFile.getName(), isPmd, isVrm, isGltf, modelFile.length());
     }
 
     private File pickPreferredModelFile(File[] files) {
@@ -114,7 +128,9 @@ public final class SceneModelCatalog {
 
         for (File file : files) {
             String name = file.getName().toLowerCase();
-            if (name.equals("model.pmx") || name.equals("model.pmd")) {
+            if (name.equals("model.pmx") || name.equals("model.pmd")
+                    || name.equals("model.vrm") || name.equals("model.glb")
+                    || name.equals("model.gltf")) {
                 return file;
             }
         }

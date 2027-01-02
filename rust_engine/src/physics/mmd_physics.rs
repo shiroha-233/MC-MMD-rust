@@ -3,42 +3,78 @@
 //! 移植自 babylon-mmd，使用 Bullet3 引擎。
 //! 实现 commitBodyStates / syncBodies / stepSimulation / syncBones 全套流程。
 
+#[cfg(feature = "legacy-physics")]
 use std::collections::{HashMap, HashSet};
 
-use glam::{Mat4, Vec3};
+#[cfg(feature = "legacy-physics")]
+use glam::Mat4;
+use glam::Vec3;
 
+#[cfg(feature = "legacy-physics")]
 use mmd::pmx::joint::Joint as PmxJoint;
+#[cfg(feature = "legacy-physics")]
 use mmd::pmx::rigid_body::RigidBody as PmxRigidBody;
 
+use super::bullet_ffi;
+#[cfg(feature = "legacy-physics")]
+use super::bullet_ffi::BulletWorld;
+#[cfg(feature = "legacy-physics")]
 use self::diagnostics::{ActivePhysicsDebugConfig, PhysicsDebugTelemetry};
-use super::bullet_ffi::{self, BulletWorld};
+#[cfg(feature = "legacy-physics")]
 use super::collision_topology::{
     build_filter_plan, CollisionAabb, CollisionBody, CollisionFilterPlan, CollisionStabilityMode,
 };
-use super::config::get_config;
+#[cfg(feature = "legacy-physics")]
+use super::config::{get_config, PhysicsConfig};
+#[cfg(feature = "legacy-physics")]
 use super::garment_contacts::build_garment_contact_plan;
+#[cfg(feature = "legacy-physics")]
 use super::kinematic_target_filter::KinematicTargetFilter;
+#[cfg(feature = "legacy-physics")]
 use super::mmd_joint::MmdJointData;
+#[cfg(feature = "legacy-physics")]
 use super::mmd_rigid_body::{
     body_collider_scale_flags, classify_tail_dynamic,
     effective_collision_shape_size_with_static_scale, garment_contact_body_flags,
     is_skirt_or_lower_garment, is_tail_dynamic_part, MmdRigidBodyData, PhysicsMode,
 };
+#[cfg(feature = "legacy-physics")]
 use super::physics_diagnostics::model_topology_signature;
+#[cfg(feature = "legacy-physics")]
 use super::tail_forces::TailForceState;
 
+// 下面 8 个模块只实现 legacy 后端（`MMDPhysics`）的关联方法，随 legacy 实现一起门控。
+#[cfg(feature = "legacy-physics")]
 mod body_contacts;
+#[cfg(feature = "legacy-physics")]
+mod body_factory;
+#[cfg(feature = "legacy-physics")]
 mod diagnostics;
+#[cfg(feature = "legacy-physics")]
+mod evaluation;
+// garment_diagnostics / snapshots 里的快照类型两个后端共用，模块本身保持编译。
 mod garment_diagnostics;
+#[cfg(feature = "legacy-physics")]
+mod hair_diagnostics;
+#[cfg(feature = "legacy-physics")]
+mod issue_diagnostics;
+#[cfg(feature = "legacy-physics")]
 mod motion_forces;
+mod snapshots;
+#[cfg(feature = "legacy-physics")]
+mod solver_controls;
 
 pub use garment_diagnostics::{GarmentContactSnapshot, GarmentPhysicsSnapshot};
+pub use snapshots::{
+    PhysicsBodySnapshot, PhysicsContactPointSnapshot, PhysicsContactPointSnapshotBatch,
+};
 
 /// MMD 物理世界管理器（Bullet3 引擎）
 ///
 /// 移植自 babylon-mmd，管理 Bullet3 世界、刚体、关节。
 /// 物理在模型局部空间运行（Minecraft 仅绕 Y 轴旋转，重力方向不变）。
 /// 流程：build_physics → 每帧 [sync_bodies → stepSimulation → sync_bones]
+#[cfg(feature = "legacy-physics")]
 pub struct MMDPhysics {
     /// MMD 关节数据列表（Drop 顺序：约束先于刚体先于世界）
     joints: Vec<MmdJointData>,
@@ -50,6 +86,8 @@ pub struct MMDPhysics {
     fps: f32,
     /// 最大子步数
     max_substep_count: i32,
+    /// 构建物理世界时观察到的全局迭代数。
+    solver_iterations_snapshot: i32,
 
     // --- 预分配缓冲区（避免每帧堆分配） ---
     /// 动态刚体关联的骨骼索引集合（构建时计算一次）
@@ -85,10 +123,15 @@ pub struct MMDPhysics {
     collision_filter_rejected_pairs: usize,
     /// 初始身体深嵌入触发的祖先躯干禁碰对数量。
     embedded_body_filtered_pairs: usize,
+    /// 裙摆碰撞组扩展的开放对与显式禁碰对数量。
+    garment_extension_pairs: usize,
+    garment_rejected_pairs: usize,
+    garment_forced_ignore_samples: Vec<(usize, usize)>,
     /// 当前模型刚体与关节拓扑的稳定签名。
     model_topology_signature: String,
     /// 每个物理实例独立的尾巴选项与闲置包络。
     tail_forces: TailForceState,
+    hair_debug: hair_diagnostics::HairDebugTelemetry,
 }
 
 /// 供命令行诊断工具读取的关节瞬时状态。
@@ -105,11 +148,34 @@ pub struct PhysicsJointSnapshot {
     pub diagnostic: bullet_ffi::ConstraintDiagnostic,
 }
 
+#[cfg(feature = "legacy-physics")]
 impl MMDPhysics {
+    pub(crate) fn profile_constraint_count(&self) -> usize {
+        self.joints.len()
+    }
+    pub(crate) fn profile_manifold_count(&self) -> usize {
+        self.world.contact_manifold_count()
+    }
+    pub(crate) fn profile_contact_count(&self) -> usize {
+        self.world
+            .contact_manifolds()
+            .iter()
+            .map(|manifold| manifold.contact_count.max(0) as usize)
+            .sum()
+    }
+
     /// 创建新的物理世界（C++ OOM 时返回 None）
     pub fn new() -> Option<Self> {
         let config = get_config();
         let world = BulletWorld::new(0.0, config.gravity_y, 0.0)?;
+        let iterations = super::solver_quality::default_iterations();
+        if iterations != 10 {
+            let mut settings = world.solver_settings()?;
+            settings.iterations = iterations;
+            if !world.set_solver_settings(settings) {
+                return None;
+            }
+        }
 
         if config.debug_log {
             log::info!(
@@ -125,6 +191,7 @@ impl MMDPhysics {
             world,
             fps: config.physics_fps,
             max_substep_count: config.max_substep_count,
+            solver_iterations_snapshot: iterations,
             dynamic_bone_indices: HashSet::new(),
             dynamic_bone_buf: Vec::new(),
             debug_body_target_positions: Vec::new(),
@@ -141,8 +208,12 @@ impl MMDPhysics {
             collision_filter_applied_pairs: 0,
             collision_filter_rejected_pairs: 0,
             embedded_body_filtered_pairs: 0,
+            garment_extension_pairs: 0,
+            garment_rejected_pairs: 0,
+            garment_forced_ignore_samples: Vec::new(),
             model_topology_signature: "fnv1a64:UNBUILT".to_owned(),
             tail_forces: TailForceState::default(),
+            hair_debug: hair_diagnostics::HairDebugTelemetry::default(),
         })
     }
 
@@ -156,21 +227,77 @@ impl MMDPhysics {
         pmx_joints: &[PmxJoint],
         bone_transforms: &[Mat4],
     ) {
+        self.build_physics_with_bone_names(pmx_rigid_bodies, pmx_joints, bone_transforms, &[]);
+    }
+
+    /// 模型运行时提供骨名，避免仅按刚体名扩大裙摆碰撞。
+    pub fn build_physics_with_bone_names(
+        &mut self,
+        pmx_rigid_bodies: &[PmxRigidBody],
+        pmx_joints: &[PmxJoint],
+        bone_transforms: &[Mat4],
+        bone_names: &[String],
+    ) {
+        self.build_physics_with_proxies(
+            pmx_rigid_bodies,
+            pmx_joints,
+            bone_transforms,
+            bone_names,
+            &[],
+        );
+    }
+
+    /// 代理是独立输入，原始掩码、名称和作者世界关节锚点仍从 PMX 读取。
+    pub fn build_physics_with_proxies(
+        &mut self,
+        pmx_rigid_bodies: &[PmxRigidBody],
+        pmx_joints: &[PmxJoint],
+        bone_transforms: &[Mat4],
+        bone_names: &[String],
+        proxies: &[super::hair_collision_proxies::HairCollisionProxy],
+    ) {
         let config = get_config();
-        self.active_debug_config = ActivePhysicsDebugConfig::from_config(&config);
+        self.build_physics_with_proxies_config(
+            pmx_rigid_bodies, pmx_joints, bone_transforms, bone_names, proxies, &config,
+        );
+    }
+
+    /// 使用同一配置快照构建；测试可注入独立配置，避免污染并行测试的全局状态。
+    fn build_physics_with_proxies_config(
+        &mut self,
+        pmx_rigid_bodies: &[PmxRigidBody],
+        pmx_joints: &[PmxJoint],
+        bone_transforms: &[Mat4],
+        bone_names: &[String],
+        proxies: &[super::hair_collision_proxies::HairCollisionProxy],
+        config: &PhysicsConfig,
+    ) {
+        let active_gravity_y = self.active_debug_config.gravity_y.get();
+        self.active_debug_config = ActivePhysicsDebugConfig::from_config(config);
+        // BulletWorld 已在 new() 按当时配置创建，构建快照保留它的真实重力值。
+        self.active_debug_config.gravity_y.set(active_gravity_y);
         self.collision_stability_mode = config.collision_stability_mode;
         self.model_topology_signature = model_topology_signature(pmx_rigid_bodies, pmx_joints);
 
         // 按整个模型的碰撞用途分类，避免把动态链的静态关节锚点误当成人体碰撞壳。
         let body_collider_flags = body_collider_scale_flags(pmx_rigid_bodies, pmx_joints);
         // 兼容裙摆的资格独立于 PMX 原始掩码，避免漏配掩码导致补碰撞永远无法生效。
-        let garment_body_flags = garment_contact_body_flags(pmx_rigid_bodies, pmx_joints);
+        let garment_body_flags =
+            garment_contact_body_flags(pmx_rigid_bodies, pmx_joints, bone_names);
         let garment_contact_plan = build_garment_contact_plan(
             pmx_rigid_bodies,
             &garment_body_flags,
             config.collision_enabled,
             self.collision_stability_mode,
         );
+        self.garment_extension_pairs = garment_contact_plan.allowed_pairs.len();
+        self.garment_rejected_pairs = garment_contact_plan.forced_ignore_pairs.len();
+        self.garment_forced_ignore_samples = garment_contact_plan
+            .forced_ignore_pairs
+            .iter()
+            .copied()
+            .take(24)
+            .collect();
 
         // 预分配容量
         self.rigid_bodies.reserve(pmx_rigid_bodies.len());
@@ -189,19 +316,13 @@ impl MMDPhysics {
                 config.static_collider_scale,
                 body_collider_flags[body_index],
             );
-            let mut rb_data = MmdRigidBodyData::from_pmx(pmx_rb, bone_transform, shape_size);
-            let shape = MmdRigidBodyData::create_shape(pmx_rb, shape_size);
-            let body = shape
-                .as_ref()
-                .and_then(|s| rb_data.create_rigid_body(pmx_rb, s));
-
-            if shape.is_none() || body.is_none() {
+            let proxy = proxies.iter().find(|p| p.body_index == body_index);
+            let rb_data = body_factory::create_body(pmx_rb, bone_transform, shape_size, proxy);
+            if rb_data.bullet_shape.is_none() || rb_data.bullet_body.is_none() {
                 log::warn!("[Bullet3] 刚体 '{}' 创建失败，跳过", rb_data.name);
             }
 
             // 先转移所有权到 rb_data，再 push 到 Vec
-            rb_data.bullet_body = body;
-            rb_data.bullet_shape = shape;
             self.rigid_bodies.push(rb_data);
         }
 
@@ -386,6 +507,7 @@ impl MMDPhysics {
             })
             .collect();
 
+        self.initialize_hair_diagnostics(pmx_rigid_bodies, pmx_joints);
         let kinematic_count = self
             .rigid_bodies
             .iter()
@@ -425,9 +547,11 @@ impl MMDPhysics {
                 [&body.name, &body.universal_name, bone_name],
             );
         }
-        self.tail_forces.set_wave_delays(super::tail_wave::tail_wave_delays(
-            &self.rigid_bodies, bone_parents,
-        ));
+        self.tail_forces
+            .set_wave_delays(super::tail_wave::tail_wave_delays(
+                &self.rigid_bodies,
+                bone_parents,
+            ));
     }
 
     /// 设置当前物理实例的尾巴闲置与移动效果。
@@ -493,110 +617,6 @@ impl MMDPhysics {
                         .observe_kinematic_target(index, previous, current, delta_time);
                 }
                 self.debug_kinematic_target_transforms[index] = target;
-            }
-        }
-    }
-
-    /// 步进物理模拟（Bullet3 stepSimulation）+ 速度钳制
-    ///
-    /// Bullet3 没有内置全局速度限制，需在每步后手动截断超速刚体，
-    /// 防止卡顿帧或极端力导致的物理爆炸。
-    pub fn step_simulation(&mut self, delta_time: f32) {
-        if !delta_time.is_finite() || delta_time <= 0.0 {
-            if get_config().debug_log {
-                self.debug_telemetry.invalid_step_count += 1;
-            }
-            return;
-        }
-        let fixed_dt = 1.0 / self.fps;
-        self.world
-            .step(delta_time, self.max_substep_count, fixed_dt);
-
-        // 速度钳制
-        let config = get_config();
-        let max_lin = config.max_linear_velocity;
-        let max_ang = config.max_angular_velocity;
-        let max_lin_sq = max_lin * max_lin;
-        let max_ang_sq = max_ang * max_ang;
-
-        for (index, rb_data) in self.rigid_bodies.iter().enumerate() {
-            if let Some(ref body) = rb_data.bullet_body {
-                let lin_vel = body.get_linear_velocity();
-                let ang_vel = body.get_angular_velocity();
-                if config.debug_log && rb_data.physics_mode == PhysicsMode::FollowBone {
-                    self.debug_telemetry
-                        .observe_kinematic_body(index, lin_vel, ang_vel);
-                    if is_skirt_body_name(&rb_data.name) {
-                        self.debug_telemetry
-                            .observe_skirt_kinematic_body(index, lin_vel, ang_vel);
-                    }
-                }
-                if rb_data.physics_mode == PhysicsMode::FollowBone {
-                    continue;
-                }
-                let lin_sq = lin_vel.length_squared();
-                if config.debug_log {
-                    // 峰值必须与同一次求解后的速度、位置和目标偏差配套记录。
-                    let position = body.get_simulation_transform().w_axis.truncate();
-                    self.debug_telemetry.observe_body(
-                        index,
-                        lin_vel,
-                        ang_vel,
-                        position,
-                        self.debug_body_target_positions[index],
-                    );
-                }
-                if lin_sq > max_lin_sq {
-                    let clamped = lin_vel * (max_lin / lin_sq.sqrt());
-                    body.set_linear_velocity(clamped.x, clamped.y, clamped.z);
-                }
-
-                let ang_sq = ang_vel.length_squared();
-                if ang_sq > max_ang_sq {
-                    let clamped = ang_vel * (max_ang / ang_sq.sqrt());
-                    body.set_angular_velocity(clamped.x, clamped.y, clamped.z);
-                }
-            }
-        }
-
-        if config.debug_log {
-            // 接触与关节数据均在求解后读取，不参与 Bullet 状态更新。
-            for manifold in self.world.contact_manifolds() {
-                let (Some(&body_a), Some(&body_b)) = (
-                    self.debug_body_pointer_indices.get(&manifold.body_a),
-                    self.debug_body_pointer_indices.get(&manifold.body_b),
-                ) else {
-                    continue;
-                };
-                // 跟骨壳之间不会驱动动态链，避免掩盖有冲量的真实接触。
-                if self.rigid_bodies[body_a].physics_mode == PhysicsMode::FollowBone
-                    && self.rigid_bodies[body_b].physics_mode == PhysicsMode::FollowBone
-                {
-                    continue;
-                }
-                self.debug_telemetry
-                    .contacts
-                    .observe(manifold, body_a, body_b);
-            }
-            for (joint_index, joint) in self.joints.iter().enumerate() {
-                if let Some(diagnostic) = joint
-                    .constraint
-                    .as_ref()
-                    .and_then(|constraint| constraint.diagnostic())
-                {
-                    self.debug_telemetry
-                        .joint_limit_peak
-                        .observe(joint_index, diagnostic);
-                }
-            }
-
-            self.debug_telemetry.elapsed += delta_time;
-            self.debug_telemetry.step_count += 1;
-            self.debug_telemetry.max_delta_time =
-                self.debug_telemetry.max_delta_time.max(delta_time);
-            if self.debug_telemetry.elapsed >= 1.0 {
-                self.pending_debug_diagnostic = Some(self.build_debug_diagnostic());
-                self.debug_telemetry.reset_window();
             }
         }
     }
@@ -740,6 +760,7 @@ impl MMDPhysics {
     /// 设置重力
     pub fn set_gravity(&self, x: f32, y: f32, z: f32) {
         self.world.set_gravity(x, y, z);
+        self.active_debug_config.gravity_y.set(y);
     }
 
     pub fn rigid_body_count(&self) -> usize {
@@ -831,12 +852,23 @@ impl MMDPhysics {
         self.pending_debug_diagnostic.take()
     }
 
+    /// 同步环境碰撞体（legacy-physics 兼容空桩）
+    pub fn sync_environment_colliders(
+        &mut self,
+        _model_transform: Mat4,
+        _total_scale: f32,
+        _ground_y: Option<f32>,
+        _block_aabbs: &[[f32; 6]],
+    ) {
+    }
+
     /// 获取 C++ 侧存活对象计数（调试用）
     pub fn alloc_stats() -> bullet_ffi::BulletAllocStats {
         bullet_ffi::get_alloc_stats()
     }
 }
 
+#[cfg(feature = "legacy-physics")]
 fn is_skirt_body_name(name: &str) -> bool {
     const SKIRT_PARTS: &[&str] = &[
         "裙",
@@ -858,6 +890,7 @@ fn is_skirt_body_name(name: &str) -> bool {
 }
 
 /// 根据实验性总开关选择 Bullet 的允许碰撞掩码。
+#[cfg(feature = "legacy-physics")]
 fn effective_collision_mask(collision_enabled: bool, pmx_mask: u16) -> i32 {
     if collision_enabled {
         pmx_mask as i32
@@ -866,12 +899,19 @@ fn effective_collision_mask(collision_enabled: bool, pmx_mask: u16) -> i32 {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "legacy-physics"))]
 #[path = "mmd_physics_tests.rs"]
 mod tests;
 
+#[cfg(feature = "legacy-physics")]
 impl Drop for MMDPhysics {
     fn drop(&mut self) {
+        let debug_log = get_config().debug_log;
+        let world_id = self.world.opaque_id();
+        if debug_log {
+            log_lifecycle_stats("before_clear", world_id, bullet_ffi::get_alloc_stats());
+        }
+
         // Bullet3 要求：必须在 destroy 对象前先从世界中移除。
         // Rust 默认按声明顺序 drop 字段（joints → rigid_bodies → world），
         // 如果不先移除，bw_world_destroy 会访问已释放的指针导致崩溃。
@@ -885,16 +925,24 @@ impl Drop for MMDPhysics {
                 self.world.remove_rigid_body(body);
             }
         }
-        // 之后 Rust 自动 drop 各字段（约束/刚体/世界），此时世界已为空，安全释放
-
-        // 泄漏检测日志（仅在当前实例释放后检查全局计数）
-        let stats = bullet_ffi::get_alloc_stats();
-        if !stats.is_clean() {
-            log::warn!(
-                "[Bullet3] C++ 侧仍有存活对象: worlds={}, shapes={}, bodies={}, constraints={}, motionStates={}",
-                stats.worlds, stats.shapes, stats.rigid_bodies,
-                stats.constraints, stats.motion_states
-            );
+        // 先销毁约束、刚体和形状，再销毁世界；此处之后的全局计数才是释放后值。
+        self.joints.clear();
+        self.rigid_bodies.clear();
+        if debug_log {
+            log_lifecycle_stats("before_world_drop", world_id, bullet_ffi::get_alloc_stats());
+        }
+        self.world.destroy();
+        if debug_log {
+            log_lifecycle_stats("after_world_drop", world_id, bullet_ffi::get_alloc_stats());
         }
     }
+}
+
+#[cfg(feature = "legacy-physics")]
+fn log_lifecycle_stats(phase: &str, world_id: usize, stats: bullet_ffi::BulletAllocStats) {
+    log::info!(
+        "[Bullet3][LIFECYCLE] phase={} world_id={} counts=process_global other_worlds_possible=true worlds={} shapes={} bodies={} constraints={} motionStates={}",
+        phase, world_id, stats.worlds, stats.shapes, stats.rigid_bodies,
+        stats.constraints, stats.motion_states
+    );
 }

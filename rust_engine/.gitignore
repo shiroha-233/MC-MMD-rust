@@ -1,6 +1,6 @@
 # Rust
 /target/
-Cargo.lock
+/target-evaluation-parallel/
 **/*.rs.bk
 
 # IDE

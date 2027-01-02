@@ -17,9 +17,9 @@ layout(std430, binding = 3) readonly buffer BoneWeightsBuffer {
 layout(std430, binding = 4) readonly buffer BoneMatrices {
     mat4 boneMatrices[];
 };
-// 顶点 Morph 数据（只读）
+// 顶点 Morph 数据（只读 CSR：[ranges(vertex_count + 1), entries(morph_idx, dx_bits, dy_bits, dz_bits) * E]）
 layout(std430, binding = 5) readonly buffer MorphOffsets {
-    float morphOffsets[];
+    uint morphOffsets[];
 };
 layout(std430, binding = 6) readonly buffer MorphWeights {
     float morphWeights[];
@@ -31,12 +31,12 @@ layout(std430, binding = 7) writeonly buffer SkinnedPositions {
 layout(std430, binding = 8) writeonly buffer SkinnedNormals {
     float skinnedNormals[];
 };
-// UV Morph 数据（只读）
+// UV Morph 数据（只读 CSR：[ranges(vertex_count + 1), entries(uv_morph_idx, du_bits, dv_bits) * E]）
 layout(std430, binding = 9) readonly buffer OriginalUVs {
     float origUVs[];
 };
 layout(std430, binding = 10) readonly buffer UvMorphOffsets {
-    float uvMorphOffsets[];
+    uint uvMorphOffsets[];
 };
 layout(std430, binding = 11) readonly buffer UvMorphWeights {
     float uvMorphWeights[];
@@ -45,32 +45,51 @@ layout(std430, binding = 11) readonly buffer UvMorphWeights {
 layout(std430, binding = 12) writeonly buffer SkinnedUVs {
     float skinnedUVs[];
 };
+// LOD 活跃顶点索引表（ActiveVertexCount > 0 时按稀疏子集派发）
+layout(std430, binding = 13) readonly buffer ActiveVertexIndices {
+    uint activeVertexIndices[];
+};
 uniform int VertexCount;
 uniform int MorphCount;
 uniform int MaxBones;
 uniform int UvMorphCount;
+uniform int ActiveVertexCount;
 
 void main() {
-    uint vid = gl_GlobalInvocationID.x;
-    if (vid >= VertexCount) return;
+    uint tid = gl_GlobalInvocationID.x;
+    uint vid;
+    if (ActiveVertexCount > 0) {
+        if (tid >= uint(ActiveVertexCount)) return;
+        vid = activeVertexIndices[tid];
+        if (vid >= uint(VertexCount)) return;
+    } else {
+        if (tid >= uint(VertexCount)) return;
+        vid = tid;
+    }
 
-    uint base3 = vid * 3;
-    uint base4 = vid * 4;
-    uint base2 = vid * 2;
+    uint base3 = vid * 3u;
+    uint base4 = vid * 4u;
+    uint base2 = vid * 2u;
 
     // 读取原始位置和法线
-    vec3 pos = vec3(origPositions[base3], origPositions[base3 + 1], origPositions[base3 + 2]);
-    vec3 nor = vec3(origNormals[base3], origNormals[base3 + 1], origNormals[base3 + 2]);
+    vec3 pos = vec3(origPositions[base3], origPositions[base3 + 1u], origPositions[base3 + 2u]);
+    vec3 nor = vec3(origNormals[base3], origNormals[base3 + 1u], origNormals[base3 + 2u]);
 
-    // 应用顶点 Morph 偏移
+    // 应用稀疏 CSR 顶点 Morph 偏移（无硬上限且同顶点多偏移正确叠加）
     if (MorphCount > 0) {
-        for (int m = 0; m < MorphCount && m < 128; m++) {
-            float w = morphWeights[m];
-            if (w > 0.001) {
-                uint offsetIdx = uint(m) * uint(VertexCount) * 3u + vid * 3u;
-                pos.x += morphOffsets[offsetIdx] * w;
-                pos.y += morphOffsets[offsetIdx + 1u] * w;
-                pos.z += morphOffsets[offsetIdx + 2u] * w;
+        uint headerWords = uint(VertexCount) + 1u;
+        uint start = morphOffsets[vid];
+        uint end = morphOffsets[vid + 1u];
+        for (uint e = start; e < end; e++) {
+            uint base = headerWords + e * 4u;
+            uint m = morphOffsets[base];
+            if (m < uint(MorphCount)) {
+                float w = morphWeights[m];
+                if (abs(w) > 0.001) {
+                    pos.x += uintBitsToFloat(morphOffsets[base + 1u]) * w;
+                    pos.y += uintBitsToFloat(morphOffsets[base + 2u]) * w;
+                    pos.z += uintBitsToFloat(morphOffsets[base + 3u]) * w;
+                }
             }
         }
     }
@@ -119,21 +138,27 @@ void main() {
     skinnedNormals[base3 + 1] = skinnedNor.y;
     skinnedNormals[base3 + 2] = skinnedNor.z;
 
-    // 应用 UV Morph 偏移并写入输出（UvMorphCount < 0 表示无 UV 处理）
+    // 应用稀疏 CSR UV Morph 偏移并写入输出（UvMorphCount < 0 表示无 UV 处理）
     if (UvMorphCount >= 0) {
         float u = origUVs[base2];
-        float v = origUVs[base2 + 1];
+        float v = origUVs[base2 + 1u];
         if (UvMorphCount > 0) {
-            for (int m = 0; m < UvMorphCount && m < 32; m++) {
-                float w = uvMorphWeights[m];
-                if (abs(w) > 0.001) {
-                    uint uvIdx = uint(m) * uint(VertexCount) * 2u + vid * 2u;
-                    u += uvMorphOffsets[uvIdx] * w;
-                    v += uvMorphOffsets[uvIdx + 1u] * w;
+            uint uvHeaderWords = uint(VertexCount) + 1u;
+            uint start = uvMorphOffsets[vid];
+            uint end = uvMorphOffsets[vid + 1u];
+            for (uint e = start; e < end; e++) {
+                uint base = uvHeaderWords + e * 3u;
+                uint m = uvMorphOffsets[base];
+                if (m < uint(UvMorphCount)) {
+                    float w = uvMorphWeights[m];
+                    if (abs(w) > 0.001) {
+                        u += uintBitsToFloat(uvMorphOffsets[base + 1u]) * w;
+                        v += uintBitsToFloat(uvMorphOffsets[base + 2u]) * w;
+                    }
                 }
             }
         }
         skinnedUVs[base2] = u;
-        skinnedUVs[base2 + 1] = v;
+        skinnedUVs[base2 + 1u] = v;
     }
 }

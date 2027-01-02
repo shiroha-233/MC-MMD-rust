@@ -8,6 +8,7 @@ use glam::{Quat, Vec3};
 use crate::morph::MorphManager;
 use crate::skeleton::BoneManager;
 
+use super::PropBindingState;
 use super::VmdAnimation;
 
 /// 单个骨骼的姿态数据
@@ -260,30 +261,35 @@ impl AnimationLayer {
 
     /// 更新层状态
     pub fn update(&mut self, delta_time: f32) -> bool {
+        self.update_with_cadence(delta_time, None)
+    }
+
+    fn update_with_cadence(&mut self, delta_time: f32, cadence: Option<(f32, f32)>) -> bool {
         if !self.enabled || self.animation.is_none() {
             return false;
         }
 
         let dt = delta_time * self.config.speed;
+        let frame_dt = cadence.map_or(dt, |(elapsed, factor)| elapsed * factor * self.config.speed);
 
         match self.state {
             AnimationLayerState::Playing => {
-                self.update_frame(dt);
+                self.update_frame(frame_dt);
                 true
             }
             AnimationLayerState::FadingIn => {
                 self.update_fade_in(dt);
-                self.update_frame(dt);
+                self.update_frame(frame_dt);
                 true
             }
             AnimationLayerState::FadingOut => {
                 self.update_fade_out(dt);
-                self.update_frame(dt);
+                self.update_frame(frame_dt);
                 true
             }
             AnimationLayerState::Transitioning => {
                 self.update_transition(delta_time); // 使用原始 delta_time，不受速度影响
-                self.update_frame(dt);
+                self.update_frame(frame_dt);
                 true
             }
             AnimationLayerState::Paused => true,
@@ -293,10 +299,14 @@ impl AnimationLayer {
 
     /// 更新帧位置
     fn update_frame(&mut self, dt: f32) {
+        if dt == 0.0 {
+            return;
+        }
         if let Some(ref anim) = self.animation {
             let max_frame = anim.max_frame() as f32;
 
             if max_frame > 0.0 {
+                self.current_frame = self.current_frame.min(max_frame);
                 self.current_frame += dt * 30.0; // 30 FPS
 
                 if self.current_frame > max_frame {
@@ -361,6 +371,15 @@ impl AnimationLayer {
 
     /// 评估动画并应用到骨骼管理器
     pub fn evaluate(&self, bone_manager: &mut BoneManager, morph_manager: &mut MorphManager) {
+        self.evaluate_with_bindings(bone_manager, morph_manager, &PropBindingState::default());
+    }
+
+    pub fn evaluate_with_bindings(
+        &self,
+        bone_manager: &mut BoneManager,
+        morph_manager: &mut MorphManager,
+        bindings: &PropBindingState,
+    ) {
         if !self.enabled {
             return;
         }
@@ -397,14 +416,15 @@ impl AnimationLayer {
         };
 
         if self.state == AnimationLayerState::Transitioning {
-            self.evaluate_transition(bone_manager, morph_manager);
+            self.evaluate_transition(bone_manager, morph_manager, bindings);
         } else if let Some(ref animation) = self.animation {
             if self.effective_weight > 0.001 {
-                animation.evaluate_with_weight(
+                animation.evaluate_with_binding(
                     self.current_frame,
                     self.effective_weight,
                     bone_manager,
                     morph_manager,
+                    bindings,
                 );
             }
         }
@@ -423,6 +443,7 @@ impl AnimationLayer {
         &self,
         bone_manager: &mut BoneManager,
         morph_manager: &mut MorphManager,
+        bindings: &PropBindingState,
     ) {
         let t = self.transition_progress;
 
@@ -431,11 +452,12 @@ impl AnimationLayer {
 
         // 先应用新动画（权重 = 1.0，获取完整的新动画姿态）
         if let Some(ref animation) = self.animation {
-            animation.evaluate_with_weight(
+            animation.evaluate_with_binding(
                 self.current_frame,
                 self.effective_weight,
                 bone_manager,
                 morph_manager,
+                bindings,
             );
         }
 
@@ -481,6 +503,10 @@ impl AnimationLayer {
         self.state.clone()
     }
 
+    pub(crate) fn clip(&self) -> Option<&Arc<VmdAnimation>> {
+        self.animation.as_ref()
+    }
+
     /// 获取当前帧
     pub fn current_frame(&self) -> f32 {
         self.current_frame
@@ -524,6 +550,7 @@ impl AnimationLayer {
 pub struct AnimationLayerManager {
     /// 所有层
     layers: Vec<AnimationLayer>,
+    prop_bindings: PropBindingState,
 }
 
 impl AnimationLayerManager {
@@ -534,7 +561,10 @@ impl AnimationLayerManager {
             layers.push(AnimationLayer::new(i, format!("Layer_{}", i)));
         }
 
-        Self { layers }
+        Self {
+            layers,
+            prop_bindings: PropBindingState::default(),
+        }
     }
 
     /// 获取层（可变）
@@ -646,6 +676,19 @@ impl AnimationLayerManager {
         }
     }
 
+    pub(crate) fn update_with_locomotion(&mut self, delta_time: f32, cadence: Option<(f32, f32)>) {
+        let Some(cadence) = cadence else {
+            self.update(delta_time);
+            return;
+        };
+        if let Some((base, overlays)) = self.layers.split_first_mut() {
+            base.update_with_cadence(delta_time, Some(cadence));
+            for layer in overlays {
+                layer.update(delta_time);
+            }
+        }
+    }
+
     /// 评估所有层（带权重归一化）
     pub fn evaluate_normalized(
         &self,
@@ -673,9 +716,16 @@ impl AnimationLayerManager {
         // 对每个活跃层进行评估（使用 layer.evaluate 以支持过渡）
         for layer_idx in active_layers {
             if let Some(layer) = self.layers.get(layer_idx) {
-                layer.evaluate(bone_manager, morph_manager);
+                layer.evaluate_with_bindings(bone_manager, morph_manager, &self.prop_bindings);
             }
         }
+    }
+
+    pub fn set_prop_bindings(&mut self, bindings: PropBindingState) {
+        self.prop_bindings = bindings;
+    }
+    pub fn prop_bindings(&self) -> &PropBindingState {
+        &self.prop_bindings
     }
 
     /// 获取层数量

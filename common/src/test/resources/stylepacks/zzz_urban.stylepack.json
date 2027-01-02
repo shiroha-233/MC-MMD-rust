@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "id": "zzz-urban",
+  "name": "绝区零风格 (ZZZ Urban NPR)",
+  "author": "mmd-lite-core",
+  "version": "1.0.0",
+  "preset_family": "zzz",
+  "channel_packing": "zzz_mask",
+  "global": {
+    "toon_steps": 2,
+    "transition_softness": 0.07,
+    "shadow_tint": [0.72, 0.68, 0.9],
+    "shadow_saturation_boost": 1.28,
+    "rim": {
+      "mode": "depth_offset",
+      "power": 4.0,
+      "intensity": 0.68,
+      "color": [0.92, 0.96, 1.0],
+      "lit_mask": 0.45
+    },
+    "outline": {
+      "enabled": true,
+      "width_px": 1.8,
+      "albedo_mix": 0.68,
+      "tint": [0.1, 0.08, 0.15],
+      "hue_shift": -0.02
+    },
+    "tonemap": {
+      "op": "stylized_filmic",
+      "exposure": 1.06,
+      "vibrance": 1.18,
+      "bloom_threshold": 0.85,
+      "bloom_intensity": 0.25
+    }
+  },
+  "profiles": {
+    "face": {
+      "category": "face",
+      "toon_steps": 2,
+      "transition_softness": 0.05,
+      "shadow_tint": [0.82, 0.78, 0.92],
+      "use_sdf": true,
+      "sdf_softness": 0.04,
+      "face_sphere_normal_blend": 0.85,
+      "rim_intensity_scale": 0.65,
+      "outline_width_scale": 0.85,
+      "ramp_row": 0.12
+    },
+    "eye": {
+      "category": "eye",
+      "toon_steps": 2,
+      "transition_softness": 0.05,
+      "emissive_boost": 0.35,
+      "rim_intensity_scale": 0.2,
+      "outline_width_scale": 0.35
+    },
+    "hair": {
+      "category": "hair",
+      "toon_steps": 2,
+      "transition_softness": 0.08,
+      "specular_model": "angel_ring",
+      "angel_ring_intensity": 0.58,
+      "angel_ring_width": 0.16,
+      "angel_ring_color": [0.96, 0.98, 1.0],
+      "bangs_shadow": true,
+      "rim_intensity_scale": 1.05,
+      "outline_width_scale": 1.0,
+      "ramp_row": 0.42
+    },
+    "skin": {
+      "category": "skin",
+      "toon_steps": 2,
+      "transition_softness": 0.07,
+      "shadow_tint": [0.84, 0.76, 0.88],
+      "skin_sss_intensity": 0.22,
+      "rim_intensity_scale": 0.85,
+      "outline_width_scale": 0.9,
+      "ramp_row": 0.25
+    },
+    "cloth": {
+      "category": "cloth",
+      "rim_intensity_scale": 1.15,
+      "outline_width_scale": 1.05,
+      "ramp_row": 0.65
+    },
+    "metal": {
+      "category": "metal",
+      "toon_steps": 3,
+      "transition_softness": 0.05,
+      "metallic_boost": 0.65,
+      "rim_intensity_scale": 1.35,
+      "outline_width_scale": 1.1,
+      "ramp_row": 0.85
+    }
+  },
+  "bindings": []
+}

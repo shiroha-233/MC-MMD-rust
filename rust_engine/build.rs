@@ -10,7 +10,7 @@ fn main() {
     // 收集所有 Bullet3 .cpp 文件
     let mut cpp_files: Vec<String> = Vec::new();
 
-    // LinearMath（排除 TaskScheduler 线程相关文件，我们不需要多线程物理）
+    // 固定调度池由 wrapper 提供，不引入 Bullet 默认线程生命周期。
     for entry in std::fs::read_dir(format!("{}/LinearMath", bullet3_dir)).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().map_or(false, |e| e == "cpp") {
@@ -68,6 +68,10 @@ fn main() {
 
     // C Wrapper
     cpp_files.push(format!("{}/bw_api.cpp", wrapper_dir));
+    cpp_files.push(format!("{}/bw_parallel_runtime.cpp", wrapper_dir));
+    cpp_files.push(format!("{}/bw_parallel_world.cpp", wrapper_dir));
+
+    cpp_files.push(format!("{}/upstream1201/u120_bw_api.cpp", wrapper_dir));
 
     // 编译 Bullet3 + C Wrapper
     let mut build = cc::Build::new();
@@ -75,6 +79,7 @@ fn main() {
         .cpp(true)
         .include(bullet3_dir)
         .include(wrapper_dir)
+        .define("BT_THREADSAFE", "1")
         .warnings(false)
         .opt_level(2);
 
@@ -89,23 +94,19 @@ fn main() {
         build.flag("-fno-rtti");
     }
 
+    // Android 使用 NDK libc++，与随包加载的 libc++_shared.so 一致。
+    if target.contains("android") {
+        build.cpp_link_stdlib("c++_shared");
+    }
+
     for file in &cpp_files {
         build.file(file);
     }
 
     build.compile("bullet3");
 
-    // 告知 cargo 链接静态库
-    println!("cargo:rustc-link-lib=static=bullet3");
-
-    // MSVC 需要链接 C++ 运行时
-    if target.contains("msvc") {
-        // cc crate 自动处理
-    } else if target.contains("apple") {
-        println!("cargo:rustc-link-lib=c++");
-    } else {
-        println!("cargo:rustc-link-lib=stdc++");
-    }
+    // cc 已按 bullet3 -> C++ 运行时的顺序输出链接指令。
+    // 再追加 bullet3 会使 Cargo 去重后把它移到 stdc++ 后面，破坏 Linux 链接顺序。
 
     // 重新编译条件
     println!("cargo:rerun-if-changed={}", wrapper_dir);

@@ -19,12 +19,46 @@ public class ToonConfig {
         return ConfigManager.isToonRenderingEnabled();
     }
 
+    public boolean isTransparencyDisabled() {
+        return ConfigManager.isToonDisableTransparency();
+    }
+
+    public float getAlphaCutoff() {
+        return ConfigManager.getToonAlphaCutoff();
+    }
+
+    public float getHairAlphaCutoff() {
+        return ConfigManager.getToonHairAlphaCutoff();
+    }
+
     public int getToonLevels() {
         return ConfigManager.getToonLevels();
     }
 
+    public float getTransitionSoftness() {
+        return ConfigManager.getToonTransitionSoftness();
+    }
+
+    public float getShaderFlatness() { return ConfigManager.getToonShaderFlatness(); }
+
+    public float getBaseBrightness() { return ConfigManager.getToonBaseBrightness(); }
+
+    public float getShadowBrightness() { return ConfigManager.getToonShadowBrightness(); }
+
+    public float getShaderSphereSuppression() { return ConfigManager.getToonShaderSphereSuppression(); }
+
+    public float getWorldShadowSoftness() { return ConfigManager.getToonWorldShadowSoftness(); }
+
     public float getRimPower() {
         return ConfigManager.getToonRimPower();
+    }
+
+    public float getEyeEmission() {
+        return ConfigManager.getToonEyeEmission();
+    }
+
+    public float getSkinEmission() {
+        return ConfigManager.getToonSkinEmission();
     }
 
     public float getRimIntensity() {
@@ -55,8 +89,20 @@ public class ToonConfig {
         return ConfigManager.isToonOutlineEnabled();
     }
 
+    public boolean isOutlineFollowLighting() {
+        return ConfigManager.isToonOutlineFollowLighting();
+    }
+
+    public boolean isOutlineMaterialColor() {
+        return ConfigManager.isToonOutlineMaterialColor();
+    }
+
     public float getOutlineWidth() {
         return ConfigManager.getToonOutlineWidth();
+    }
+
+    public int getInnerOutlinePercent() {
+        return ConfigManager.getToonInnerOutlinePercent();
     }
 
     public float getOutlineColorR() {

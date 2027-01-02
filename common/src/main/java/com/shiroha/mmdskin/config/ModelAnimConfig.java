@@ -36,8 +36,10 @@ public final class ModelAnimConfig {
     }
 
     public static String getMappedFile(String modelDir, String slotName) {
-        Map<String, String> mapping = getMapping(modelDir);
-        return mapping.get(slotName);
+        if (modelDir == null || modelDir.isEmpty()) {
+            return null;
+        }
+        return cache.computeIfAbsent(modelDir, ModelAnimConfig::loadFromDisk).get(slotName);
     }
 
     public static void setMapping(String modelDir, String slotName, String vmdFileName) {

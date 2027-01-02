@@ -49,10 +49,16 @@ pub fn load_pmx<P: AsRef<Path>>(path: P) -> Result<MmdModel> {
     {
         // MMD使用左手坐标系，翻转Z轴转换为右手坐标系
         // UV坐标：与C++一致 glm::vec2 uv = glm::vec2(v.m_uv.x, 1.0f - v.m_uv.y)
+        let edge_scale = if v.edge_scale.is_finite() {
+            v.edge_scale.clamp(0.0, 4.0)
+        } else {
+            1.0
+        };
         vertices.push(RuntimeVertex {
             position: Vec3::new(v.position[0], v.position[1], -v.position[2]),
             normal: Vec3::new(v.normal[0], v.normal[1], -v.normal[2]),
             uv: Vec2::new(v.uv[0], 1.0 - v.uv[1]),
+            edge_scale,
         });
 
         weights.push(convert_weight_deform(v.weight_deform));
@@ -119,6 +125,7 @@ pub fn load_pmx<P: AsRef<Path>>(path: P) -> Result<MmdModel> {
             edge_scale: mat.edge_scale,
             texture_index: mat.texture_index,
             environment_index: mat.environment_index,
+            environment_blend_mode: mat.environment_blend_mode as u8,
             toon_index: match mat.toon {
                 mmd::pmx::material::Toon::Texture(idx) => idx,
                 mmd::pmx::material::Toon::Internal(idx) => -(idx as i32) - 1,
@@ -195,6 +202,7 @@ pub fn load_pmx<P: AsRef<Path>>(path: P) -> Result<MmdModel> {
     let update_positions: Vec<Vec3> = vertices.iter().map(|v| v.position).collect();
     let update_normals: Vec<Vec3> = vertices.iter().map(|v| v.normal).collect();
     let update_uvs: Vec<Vec2> = vertices.iter().map(|v| v.uv).collect();
+    let edge_scales: Vec<f32> = vertices.iter().map(|v| v.edge_scale).collect();
 
     let mut model = MmdModel::new();
     model.name = model_name;
@@ -205,10 +213,26 @@ pub fn load_pmx<P: AsRef<Path>>(path: P) -> Result<MmdModel> {
     model.submeshes = submeshes;
     model.texture_paths = texture_paths;
     model.rigid_bodies = rigid_bodies;
+    let bone_count = model.bone_manager.bone_count();
+    let forbidden_external_parent_indices = model
+        .rigid_bodies
+        .iter()
+        .filter_map(|body| {
+            (body.mode != mmd::pmx::rigid_body::RigidBodyMode::Static)
+                .then(|| usize::try_from(body.bone_index).ok())
+                .flatten()
+                .filter(|&index| index < bone_count)
+        })
+        .collect();
+    model
+        .bone_manager
+        .set_forbidden_external_parent_indices(forbidden_external_parent_indices);
     model.joints = joints;
     model.update_positions = update_positions;
     model.update_normals = update_normals;
     model.update_uvs = update_uvs;
+    model.edge_scales = edge_scales;
+    super::eye_outline::suppress_socket_edges(&mut model);
     model.bone_manager = bone_manager;
     model.morph_manager = morph_manager;
 
@@ -220,6 +244,9 @@ pub fn load_pmx<P: AsRef<Path>>(path: P) -> Result<MmdModel> {
 
     // 初始化材质可见性（默认全部可见）
     model.init_material_visibility();
+
+    // 高面数模型自动构建多级 LOD 索引（低面数零开销跳过）
+    model.build_lod_meshes();
 
     // 初始化后立即计算一次蒙皮，确保顶点位置正确
     model.update();

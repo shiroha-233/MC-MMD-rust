@@ -25,7 +25,7 @@ final class PlayerVanillaRenderPolicy {
             return PlayerRenderAction.FALLTHROUGH;
         }
 
-        if (isLocalFirstPerson && FirstPersonManager.shouldRenderFirstPerson()) {
+        if (request.localPlayer() && !shadowPass && FirstPersonManager.shouldRenderFirstPerson()) {
             if (request.ysmActive()) {
                 return PlayerRenderAction.CANCEL;
             }

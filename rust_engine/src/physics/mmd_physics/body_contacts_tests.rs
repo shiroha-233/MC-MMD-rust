@@ -114,3 +114,5 @@ fn strict_mode_keeps_the_authored_body_contact() {
     let chest = physics.rigid_bodies[1].bullet_body.as_ref().unwrap();
     assert!(shell.check_collide_with(chest));
 }
+
+

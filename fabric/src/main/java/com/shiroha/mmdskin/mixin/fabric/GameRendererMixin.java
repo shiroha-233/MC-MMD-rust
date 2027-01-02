@@ -28,6 +28,29 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(GameRenderer.class)
 public abstract class GameRendererMixin {
 
+    @Inject(method = "render", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/GameRenderer;renderLevel(FJLcom/mojang/blaze3d/vertex/PoseStack;)V",
+            shift = At.Shift.AFTER))
+    private void mmdskin$applyWorldFx(float partialTick, long nanoTime, boolean renderLevel, CallbackInfo ci) {
+        com.shiroha.mmdskin.render.effectpack.WorldColorEffect.render();
+    }
+
+    @Inject(method = "close", at = @At("HEAD"))
+    private void mmdskin$releaseWorldFx(CallbackInfo ci) {
+        com.shiroha.mmdskin.render.effectpack.WorldColorEffect.release();
+        com.shiroha.mmdskin.render.effectpack.EffectPackRuntime.release();
+    }
+
+    @Inject(method = "render", at = @At("HEAD"))
+    private void mmdskin$beginRenderFrame(float partialTick, long nanoTime, boolean renderLevel, CallbackInfo ci) {
+        com.shiroha.mmdskin.render.pipeline.RenderFrameClock.begin();
+    }
+
+    @Inject(method = "render", at = @At("RETURN"))
+    private void mmdskin$finishRenderFrame(float partialTick, long nanoTime, boolean renderLevel, CallbackInfo ci) {
+        com.shiroha.mmdskin.render.pipeline.RenderFrameClock.finish();
+    }
+
     @Inject(method = "getFov", at = @At("RETURN"), cancellable = true)
     private void onGetFov(Camera camera, float partialTick, boolean useFovSetting, CallbackInfoReturnable<Double> cir) {
         MMDCameraController controller = MMDCameraController.getInstance();

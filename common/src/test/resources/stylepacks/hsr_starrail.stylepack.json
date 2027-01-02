@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "id": "hsr-starrail-npr",
+  "name": "崩坏：星穹铁道风格 (HSR)",
+  "author": "mmd-lite-core",
+  "version": "1.0.0",
+  "preset_family": "hsr",
+  "global": {
+    "toon_steps": 2,
+    "transition_softness": 0.16,
+    "shadow_tint": [0.78, 0.75, 0.91],
+    "shadow_warm_tint": [0.92, 0.80, 0.82],
+    "ramp_cool_warm_mix": 0.42,
+    "shadow_saturation_boost": 1.14,
+    "rim_depth_fresnel_softness": 1.6,
+    "rim_shadow_intensity": 0.28,
+    "rim_shadow_power": 2.6,
+    "rim_shadow_color": [0.68, 0.62, 0.78],
+    "rim": {
+      "mode": "depth_offset",
+      "power": 2.6,
+      "intensity": 0.46,
+      "color": [0.98, 0.96, 1.0],
+      "lit_mask": 0.70
+    },
+    "outline": {
+      "enabled": true,
+      "width_px": 1.10,
+      "albedo_mix": 0.76,
+      "tint": [0.18, 0.12, 0.16],
+      "hue_shift": 0.0
+    },
+    "tonemap": {
+      "op": "anime_aces",
+      "exposure": 1.04,
+      "vibrance": 1.12,
+      "bloom_threshold": 0.86,
+      "bloom_intensity": 0.22
+    }
+  },
+  "channel_packing": "hsr_ilm",
+  "profiles": {
+    "face": {
+      "category": "face",
+      "toon_steps": 2,
+      "transition_softness": 0.18,
+      "shadow_tint": [0.93, 0.82, 0.86],
+      "use_sdf": true,
+      "sdf_softness": 0.06,
+      "face_sphere_normal_blend": 0.85,
+      "soft_band_weight": 0.28,
+      "rim_intensity_scale": 0.45,
+      "rim_shadow_scale": 0.15,
+      "outline_width_scale": 0.70,
+      "ramp_row": 0.12
+    },
+    "eye": {
+      "category": "eye",
+      "toon_steps": 2,
+      "transition_softness": 0.10,
+      "eye_always_lit": 0.75,
+      "emissive_boost": 0.30,
+      "rim_intensity_scale": 0.15,
+      "rim_shadow_scale": 0.0,
+      "outline_width_scale": 0.25
+    },
+    "hair": {
+      "category": "hair",
+      "toon_steps": 2,
+      "transition_softness": 0.16,
+      "specular_model": "angel_ring",
+      "hair_view_flow_specular": true,
+      "angel_ring_intensity": 0.52,
+      "angel_ring_width": 0.24,
+      "angel_ring_color": [1.0, 0.97, 0.94],
+      "bangs_shadow": true,
+      "rim_intensity_scale": 0.92,
+      "rim_shadow_scale": 0.65,
+      "outline_width_scale": 0.90,
+      "ramp_row": 0.45
+    },
+    "skin": {
+      "category": "skin",
+      "toon_steps": 2,
+      "transition_softness": 0.18,
+      "shadow_tint": [0.93, 0.81, 0.85],
+      "skin_sss_intensity": 0.38,
+      "soft_band_weight": 0.32,
+      "rim_intensity_scale": 0.70,
+      "rim_shadow_scale": 0.45,
+      "outline_width_scale": 0.80,
+      "ramp_row": 0.25
+    },
+    "stocking": {
+      "category": "stocking",
+      "soft_band_weight": 0.25,
+      "stocking_dark_tint": [0.22, 0.18, 0.26],
+      "stocking_sheer_tint": [0.95, 0.84, 0.80],
+      "stocking_power": 2.4,
+      "rim_intensity_scale": 0.85,
+      "rim_shadow_scale": 0.85,
+      "outline_width_scale": 0.85,
+      "ramp_row": 0.55
+    },
+    "cloth": {
+      "category": "cloth",
+      "specular_step_threshold": 0.62,
+      "specular_step_roughness": 0.18,
+      "soft_band_weight": 0.20,
+      "rim_intensity_scale": 0.95,
+      "rim_shadow_scale": 0.85,
+      "outline_width_scale": 0.95,
+      "ramp_row": 0.65
+    },
+    "metal": {
+      "category": "metal",
+      "toon_steps": 3,
+      "transition_softness": 0.08,
+      "metallic_boost": 0.60,
+      "roughness_override": 0.24,
+      "specular_step_threshold": 0.48,
+      "specular_step_roughness": 0.12,
+      "rim_intensity_scale": 1.15,
+      "rim_shadow_scale": 0.95,
+      "outline_width_scale": 1.0,
+      "ramp_row": 0.85
+    }
+  }
+}

@@ -140,6 +140,37 @@ impl MorphManager {
         self.uv_morph_deltas = vec![Vec2::ZERO; count];
     }
 
+    /// 顶点重打包压缩后，同步重映射所有 Vertex/UV Morph 的顶点索引（丢弃未引用的孤立条目）。
+    pub fn remap_vertex_indices(&mut self, old_to_new: &[u32], new_vertex_count: usize) {
+        for morph in &mut self.morphs {
+            if !morph.vertex_offsets.is_empty() {
+                morph.vertex_offsets.retain_mut(|off| {
+                    let old = off.vertex_index as usize;
+                    if let Some(&mapped) = old_to_new.get(old) {
+                        if mapped != u32::MAX {
+                            off.vertex_index = mapped;
+                            return true;
+                        }
+                    }
+                    false
+                });
+            }
+            if !morph.uv_offsets.is_empty() {
+                morph.uv_offsets.retain_mut(|off| {
+                    let old = off.vertex_index as usize;
+                    if let Some(&mapped) = old_to_new.get(old) {
+                        if mapped != u32::MAX {
+                            off.vertex_index = mapped;
+                            return true;
+                        }
+                    }
+                    false
+                });
+            }
+        }
+        self.set_vertex_count(new_vertex_count);
+    }
+
     pub fn add_morph(&mut self, morph: Morph) {
         let index = self.morphs.len();
         self.name_to_index.insert(morph.name.clone(), index);
@@ -212,11 +243,39 @@ impl MorphManager {
             apply_single_morph(
                 &self.morphs,
                 &mut self.material_morph_results,
-                &mut self.uv_morph_deltas,
+                Some(&mut self.uv_morph_deltas),
                 morph_idx,
                 weight,
                 bone_manager,
-                positions,
+                Some(positions),
+                0,
+            );
+        }
+    }
+
+    /// 仅应用骨骼与材质 Morph（GPU 蒙皮路径跳过 20 万顶点的 CPU 顶点/UV 拷贝）
+    pub fn apply_non_vertex_morphs(&mut self, bone_manager: &mut BoneManager) {
+        for result in &mut self.material_morph_results {
+            result.reset();
+        }
+
+        let active_morphs: Vec<(usize, f32)> = self
+            .morphs
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.weight.abs() > MORPH_WEIGHT_EPSILON)
+            .map(|(i, m)| (i, m.weight))
+            .collect();
+
+        for (morph_idx, weight) in active_morphs {
+            apply_single_morph(
+                &self.morphs,
+                &mut self.material_morph_results,
+                None,
+                morph_idx,
+                weight,
+                bone_manager,
+                None,
                 0,
             );
         }
@@ -299,14 +358,15 @@ fn accumulate_effective_weight(
 }
 
 /// 递归应用单个 Morph（拆分字段借用避免 clone 开销）
+#[allow(clippy::too_many_arguments)]
 fn apply_single_morph(
     morphs: &[Morph],
     material_morph_results: &mut [MaterialMorphResult],
-    uv_morph_deltas: &mut [Vec2],
+    mut uv_morph_deltas: Option<&mut [Vec2]>,
     morph_idx: usize,
     effective_weight: f32,
     bone_manager: &mut BoneManager,
-    positions: &mut [Vec3],
+    mut positions: Option<&mut [Vec3]>,
     depth: u32,
 ) {
     if depth > MAX_GROUP_MORPH_DEPTH || effective_weight.abs() < MORPH_WEIGHT_EPSILON {
@@ -320,7 +380,9 @@ fn apply_single_morph(
 
     match morph.morph_type {
         MorphType::Vertex => {
-            apply_vertex_morph(&morph.vertex_offsets, effective_weight, positions);
+            if let Some(pos) = positions.as_deref_mut() {
+                apply_vertex_morph(&morph.vertex_offsets, effective_weight, pos);
+            }
         }
         MorphType::Bone => {
             apply_bone_morph(&morph.bone_offsets, effective_weight, bone_manager);
@@ -342,11 +404,11 @@ fn apply_single_morph(
                 apply_single_morph(
                     morphs,
                     material_morph_results,
-                    uv_morph_deltas,
+                    uv_morph_deltas.as_deref_mut(),
                     sub_idx,
                     sub_weight,
                     bone_manager,
-                    positions,
+                    positions.as_deref_mut(),
                     depth + 1,
                 );
             }
@@ -363,11 +425,11 @@ fn apply_single_morph(
                     apply_single_morph(
                         morphs,
                         material_morph_results,
-                        uv_morph_deltas,
+                        uv_morph_deltas.as_deref_mut(),
                         sub_idx,
                         sub_influence,
                         bone_manager,
-                        positions,
+                        positions.as_deref_mut(),
                         depth + 1,
                     );
                 }
@@ -381,7 +443,9 @@ fn apply_single_morph(
             );
         }
         MorphType::Uv | MorphType::AdditionalUv1 => {
-            apply_uv_morph(&morph.uv_offsets, effective_weight, uv_morph_deltas);
+            if let Some(uvs) = uv_morph_deltas.as_deref_mut() {
+                apply_uv_morph(&morph.uv_offsets, effective_weight, uvs);
+            }
         }
         _ => {
             // AdditionalUv2/3/4, Impulse 暂不处理

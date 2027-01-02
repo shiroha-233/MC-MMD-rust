@@ -70,8 +70,8 @@ impl ViewerPersistedState {
                 .get("static_collider_scale")
                 .and_then(Value::as_f64)
                 .map(|value| value as f32)
-                .unwrap_or(crate::physics::STATIC_COLLISION_SHAPE_SCALE)
-                .clamp(0.1, 1.5),
+                .unwrap_or(0.8)
+                .clamp(0.1, 1.0),
             smoothing_options,
             smoothing_groups,
             active_group_index,

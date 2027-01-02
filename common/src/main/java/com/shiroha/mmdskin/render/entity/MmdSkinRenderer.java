@@ -79,7 +79,7 @@ public class MmdSkinRenderer<T extends Entity> extends EntityRenderer<T> {
         if (mc.screen == null) return;
 
         RenderSystem.setShader(GameRenderer::getPositionTexShader);
-        PoseStack modelViewStack = RenderSystem.getModelViewStack();
+        PoseStack modelViewStack = new PoseStack();
 
         int posX = (mc.screen.width - 176) / 2;
         int posY = (mc.screen.height - 166) / 2;

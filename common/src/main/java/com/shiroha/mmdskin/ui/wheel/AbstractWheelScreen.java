@@ -7,7 +7,6 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.Tesselator;
 import com.mojang.blaze3d.vertex.VertexFormat;
-import com.shiroha.mmdskin.ui.chrome.TranslucentTrayChrome;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
@@ -30,11 +29,11 @@ public abstract class AbstractWheelScreen extends Screen {
 
     public record WheelEntry(Component primaryText, Component secondaryText) {}
 
-    private static final int TEXT_PRIMARY = TranslucentTrayChrome.TITLE_TEXT;
-    private static final int TEXT_SECONDARY = TranslucentTrayChrome.BODY_TEXT;
-    private static final int TEXT_MUTED = TranslucentTrayChrome.SUBTITLE_TEXT;
-    private static final int OUTLINE_DIM = 0x26FFFFFF;
-    private static final int BACKDROP_DIM = TranslucentTrayChrome.OVERLAY;
+    private static final int TEXT_PRIMARY = 0xFFFFFFFF;
+    private static final int TEXT_SECONDARY = 0xFFE2E8F0;
+    private static final int TEXT_MUTED = 0xFF94A3B8;
+    private static final int OUTLINE_DIM = 0x66FFFFFF;
+    private static final int BACKDROP_DIM = 0x78000000;
     private static final float SEGMENT_GAP_DEGREES = 1.8f;
     private static final float CENTER_BUBBLE_SCALE = 0.74f;
     private static final float MIN_TEXT_SCALE = 0.62f;
@@ -60,16 +59,21 @@ public abstract class AbstractWheelScreen extends Screen {
         this.style = style;
     }
 
+    @Override
+    public void renderBackground(GuiGraphics guiGraphics) {
+        // 覆盖原版菜单背景，防止游戏画面被全局变暗
+    }
+
     protected static WheelStyle createTranslucentWheelStyle(float screenRatio, float innerRatio) {
         return new WheelStyle(
                 screenRatio,
                 innerRatio,
-                0xFFF2F5F8,
-                0xB8D5DCE3,
-                0x30FFFFFF,
-                0xFF20262D,
-                0xFFDDE3E9,
-                0xD0000000
+                0xFFFFFFFF,
+                0xFFCBD5E1,
+                0x60FFFFFF,
+                0xFF13171F,
+                0xFF3B82F6,
+                0xFF000000
         );
     }
 
@@ -159,9 +163,6 @@ public abstract class AbstractWheelScreen extends Screen {
     }
 
     private void renderBackdrop(GuiGraphics guiGraphics) {
-        if (this.minecraft == null || this.minecraft.level == null) {
-            this.renderBackground(guiGraphics);
-        }
         guiGraphics.fill(0, 0, this.width, this.height, BACKDROP_DIM);
     }
 
@@ -182,16 +183,17 @@ public abstract class AbstractWheelScreen extends Screen {
             float expandedOuter = ringOuter + pop * 5.0f + openProgress * 2.5f;
             float expandedInner = Math.max(12.0f, ringInner - pop * 2.0f);
 
+            // 扇区深色磨砂背景与高亮色
             int fillColor = i == selectedSlot
-                    ? blendColors(withAlpha(style.centerBg(), 106), withAlpha(0xFFFFFF, 24), 0.12f + pop * 0.16f)
-                    : blendColors(withAlpha(style.centerBg(), 92), withAlpha(style.lineColorDim(), 28), 0.06f + openProgress * 0.08f);
+                    ? 0xF01E3A5F
+                    : 0xD8131820;
             int edgeColor = i == selectedSlot
-                    ? blendColors(withAlpha(style.centerBorder(), 138), withAlpha(0xFFFFFF, 92), pop * 0.20f)
-                    : withAlpha(style.lineColorDim(), 88);
+                    ? 0xFFFFFFFF
+                    : 0x77E2E8F0;
 
             drawAnnularSegment(guiGraphics, centerX, centerY, expandedInner, expandedOuter, start, sweep, fillColor);
-            drawAnnularSegmentOutline(guiGraphics, centerX, centerY, expandedInner, expandedOuter, start, sweep, edgeColor, 1.8f);
-            drawSeparator(guiGraphics, centerX, centerY, expandedInner + 4.0f, expandedOuter - 4.0f, start, withAlpha(0xFFFFFF, 34));
+            drawAnnularSegmentOutline(guiGraphics, centerX, centerY, expandedInner, expandedOuter, start, sweep, edgeColor, i == selectedSlot ? 2.2f : 1.8f);
+            drawSeparator(guiGraphics, centerX, centerY, expandedInner + 4.0f, expandedOuter - 4.0f, start, withAlpha(0xFFFFFF, 50));
 
             double angle = Math.toRadians(i * segmentAngle + segmentAngle / 2.0 - 90.0);
             float cos = (float) Math.cos(angle);
@@ -218,8 +220,8 @@ public abstract class AbstractWheelScreen extends Screen {
 
     private void renderCenterDecor(GuiGraphics guiGraphics) {
         int haloRadius = Math.max(18, Math.round(innerRadius * 0.86f + openProgress * 4.0f));
-        drawCircleOutline(guiGraphics, centerX, centerY, haloRadius, withAlpha(style.lineColorDim(), 42));
-        drawCircleOutline(guiGraphics, centerX, centerY, Math.max(12, haloRadius - 6), withAlpha(0xFFFFFF, 10));
+        drawCircleOutline(guiGraphics, centerX, centerY, haloRadius, withAlpha(style.lineColorDim(), 70));
+        drawCircleOutline(guiGraphics, centerX, centerY, Math.max(12, haloRadius - 6), withAlpha(0xFFFFFF, 25));
     }
 
     private void renderSingleEntry(GuiGraphics guiGraphics, String text, int centerTextX, int centerTextY, float pop,

@@ -7,8 +7,10 @@ import com.shiroha.mmdskin.player.animation.PendingAnimSignalCache;
 import com.shiroha.mmdskin.player.sync.ClientNetworkBindings;
 import com.shiroha.mmdskin.player.sync.PlayerModelSyncService;
 import com.shiroha.mmdskin.player.runtime.MmdSkinRendererPlayerHelper;
+import com.shiroha.mmdskin.player.runtime.RemoteVpdActions;
 import com.shiroha.mmdskin.player.sync.MorphSyncHelper;
 import com.shiroha.mmdskin.player.sync.ServerModelRegistry;
+import com.shiroha.mmdskin.player.sync.VpdActionLimits;
 import com.shiroha.mmdskin.ui.network.NetworkOpCode;
 
 import net.minecraft.client.Minecraft;
@@ -30,6 +32,7 @@ import java.util.function.Supplier;
  */
 public class MmdSkinNetworkPack {
     private static final Logger logger = LogManager.getLogger();
+    private static final VpdActionLimits VPD_LIMITS = new VpdActionLimits();
 
     public int opCode;
     public UUID playerUUID;
@@ -139,6 +142,10 @@ public class MmdSkinNetworkPack {
             return;
         }
 
+        if (opCode == NetworkOpCode.CUSTOM_ANIM && !VPD_LIMITS.allow(playerUUID, animId != null ? animId : "")) {
+            return;
+        }
+
         if (opCode == NetworkOpCode.MODEL_SELECT) {
             ServerModelRegistry.updateModel(playerUUID, animId);
         }
@@ -175,7 +182,7 @@ public class MmdSkinNetworkPack {
 
         switch (opCode) {
             case NetworkOpCode.CUSTOM_ANIM -> {
-                if (target != null) MmdSkinRendererPlayerHelper.CustomAnim(target, animId);
+                if (target != null) RemoteVpdActions.receive(target, animId);
             }
             case NetworkOpCode.RESET_PHYSICS -> {
                 if (target != null) {
@@ -185,6 +192,7 @@ public class MmdSkinNetworkPack {
                 }
             }
             case NetworkOpCode.MODEL_SELECT -> {
+                RemoteVpdActions.cancel(playerUUID);
                 PlayerModelSyncService.onRemotePlayerModelReceived(playerUUID, animId);
             }
             case NetworkOpCode.MAID_MODEL -> {

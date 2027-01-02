@@ -68,6 +68,7 @@ pub(crate) fn merge_meshes(
                     position: positions[i],
                     normal: normals[i],
                     uv: uvs[i],
+                    edge_scale: 1.0,
                 });
             }
 

@@ -1,6 +1,8 @@
 //! MMD Engine - Rust 实现的 MMD 运行时引擎
 
 pub mod animation;
+mod evaluation_parallelism;
+mod evaluation_profile;
 pub mod jni_bridge;
 mod jni_log;
 pub mod model;
@@ -50,6 +52,9 @@ pub enum MmdError {
 
     #[error("VRM parse error: {0}")]
     VrmParse(String),
+
+    #[error("glTF parse error: {0}")]
+    GltfParse(String),
 
     #[error("FBX parse error: {0}")]
     FbxParse(String),

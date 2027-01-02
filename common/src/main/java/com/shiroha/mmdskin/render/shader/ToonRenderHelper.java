@@ -15,7 +15,6 @@ import org.lwjgl.opengl.GL46C;
 public class ToonRenderHelper {
 
     private static final ToonConfig toonConfig = ToonConfig.getInstance();
-    private static final float ALPHA_CUTOFF = 0.1f;
 
     public static void setupToonUniforms(ToonShaderBase shader, float lightIntensity, Vector3f lightDirection) {
         setupToonUniforms(shader, lightIntensity, lightDirection, 1.0f);
@@ -40,6 +39,11 @@ public class ToonRenderHelper {
         shader.setSampler0(0);
         shader.setLightIntensity(lightIntensity);
         shader.setToonLevels(toonConfig.getToonLevels());
+        shader.setTransitionSoftness(toonConfig.getTransitionSoftness());
+        shader.setBaseBrightness(toonConfig.getBaseBrightness());
+        shader.setShadowBrightness(toonConfig.getShadowBrightness());
+        shader.setShaderStyle(toonConfig.getShaderFlatness(), toonConfig.getShaderSphereSuppression());
+        shader.setWorldShadowSoftness(toonConfig.getWorldShadowSoftness());
         shader.setRimLight(toonConfig.getRimPower(), toonConfig.getRimIntensity());
         shader.setShadowColor(
             toonConfig.getShadowColorR(),
@@ -48,8 +52,10 @@ public class ToonRenderHelper {
         );
         shader.setSpecular(toonConfig.getSpecularPower(), toonConfig.getSpecularIntensity());
         shader.setLightDirection(lightX, lightY, lightZ);
-        shader.setAlphaCutoff(ALPHA_CUTOFF);
         shader.setGlobalAlpha(globalAlpha);
+        shader.setEyeEmission(0.0f);
+        shader.setEyeMaterialMask(0.0f);
+        shader.setSkinEmission(toonConfig.getSkinEmission());
     }
 
     public static void prepareRenderState(int vao) {
@@ -58,7 +64,8 @@ public class ToonRenderHelper {
         RenderSystem.enableBlend();
         RenderSystem.enableDepthTest();
         RenderSystem.blendEquation(GL46C.GL_FUNC_ADD);
-        RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+        RenderSystem.blendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA,
+                GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
     }
 
     public static void restoreRenderState() {

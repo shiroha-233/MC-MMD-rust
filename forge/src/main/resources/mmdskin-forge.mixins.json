@@ -18,9 +18,13 @@
     "MouseHandlerMixin",
     "KeyboardInputMixin",
     "EntityMixin",
+    "FishingHookAccessor",
     "compat.tacz.TaczGunItemRendererWrapperMixin",
     "compat.tacz.TaczRightHandRenderMixin",
-    "compat.tacz.TaczLeftHandRenderMixin"
+    "compat.tacz.TaczLeftHandRenderMixin",
+    "compat.IrisShadowEvaluationMixin",
+    "compat.IrisWaterShaderMixin",
+    "compat.IrisWaterStateMixin"
   ],
   "injectors": {
     "defaultRequire": 1

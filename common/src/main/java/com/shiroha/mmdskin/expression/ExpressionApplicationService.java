@@ -38,6 +38,12 @@ public final class ExpressionApplicationService {
     private ExpressionApplicationService() {
     }
 
+    public enum VpdStatus { APPLIED, MISSING_FILE, LOAD_FAILED, MODEL_MISSING, NO_MATCH }
+
+    public record VpdResult(VpdStatus status, int bones, int morphs) {
+        public boolean applied() { return status == VpdStatus.APPLIED; }
+    }
+
     public static void configureRuntimeCollaborators(NativeMorphPort morphPort) {
         ExpressionApplicationService.morphPort = morphPort != null ? morphPort : NOOP_MORPH_PORT;
     }
@@ -57,6 +63,10 @@ public final class ExpressionApplicationService {
     public static boolean apply(long modelHandle, ExpressionSelection selection, String playerName) {
         NativeMorphPort nativeBridge = morphPort;
         return switch (selection.type()) {
+            case RESET_POSE -> {
+                nativeBridge.clearVpdPose(modelHandle);
+                yield true;
+            }
             case RESET -> {
                 nativeBridge.resetAllMorphs(modelHandle);
                 PRESET_STATE.remove(modelHandle);
@@ -93,18 +103,47 @@ public final class ExpressionApplicationService {
     }
 
     private static boolean applyVpd(long modelHandle, String filePath, String playerName) {
-        clearPresetMorphs(modelHandle);
-        if (filePath == null || filePath.isEmpty() || !new File(filePath).exists()) {
+        return applyVpdWithResult(modelHandle, filePath, playerName).applied();
+    }
+
+    public static VpdResult applyVpdWithResult(long modelHandle, String filePath, String playerName) {
+        if (filePath == null || filePath.isEmpty() || !new File(filePath).isFile()) {
             logger.warn("[Expression] VPD file does not exist for {}: {}", playerName, filePath);
-            return false;
+            return new VpdResult(VpdStatus.MISSING_FILE, 0, 0);
         }
 
-        int result = morphPort.applyVpdMorph(modelHandle, filePath);
+        clearPresetMorphs(modelHandle);
+        return vpdResult(morphPort.applyVpdMorph(modelHandle, filePath), filePath, playerName);
+    }
+
+    public static PreparedVpd prepareVpd(String filePath) {
+        NativeMorphPort port = morphPort;
+        long handle = port.prepareVpdPose(filePath);
+        return handle == 0 ? null : new PreparedVpd(port, handle, filePath);
+    }
+
+    public record PreparedVpd(NativeMorphPort port, long handle, String path) implements AutoCloseable {
+        public VpdResult apply(long modelHandle, String playerName) {
+            clearPresetMorphs(modelHandle);
+            return vpdResult(port.applyPreparedVpdPose(modelHandle, handle), path, playerName);
+        }
+
+        @Override public void close() { port.deletePreparedVpdPose(handle); }
+    }
+
+    private static VpdResult vpdResult(int result, String filePath, String playerName) {
         if (result < 0) {
             logger.warn("[Expression] Failed to apply VPD for {}: {} ({})", playerName, filePath, result);
-            return false;
+            return new VpdResult(result == -2 ? VpdStatus.MODEL_MISSING : VpdStatus.LOAD_FAILED, 0, 0);
         }
-        return true;
+        int bones = (result >>> 16) & 0xffff;
+        int morphs = result & 0xffff;
+        if (result == 0) {
+            logger.warn("[Expression] VPD has no matching bones or morphs for {}: {}", playerName, filePath);
+            return new VpdResult(VpdStatus.NO_MATCH, 0, 0);
+        }
+        logger.info("[Expression] VPD applied for {}: {} (bones={}, morphs={})", playerName, filePath, bones, morphs);
+        return new VpdResult(VpdStatus.APPLIED, bones, morphs);
     }
 
     private static void clearPresetMorphs(long modelHandle) {

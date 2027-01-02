@@ -45,6 +45,13 @@ public final class ModelRepository implements ModelRepositoryPort, ModelDiagnost
     }
 
     @Override
+    public ManagedModel peek(ModelRequestKey requestKey) {
+        if (requestKey == null) return null;
+        ModelCache.CacheEntry<ManagedModel> entry = modelCache.get(requestKey.cacheKey());
+        return entry == null ? null : entry.value;
+    }
+
+    @Override
     public ManagedModel acquire(ModelRequestKey requestKey) {
         if (requestKey == null || "unknown".equals(requestKey.modelName())) {
             return null;
@@ -60,8 +67,7 @@ public final class ModelRepository implements ModelRepositoryPort, ModelDiagnost
         }
 
         ManagedModel loadedModel = loadCoordinator.resolveOrQueue(
-                requestKey.cacheKey(),
-                requestKey.modelName(),
+                requestKey,
                 result -> finalizeLoadedModel(requestKey, result));
         if (loadedModel != null) {
             modelCache.put(requestKey.cacheKey(), loadedModel);
@@ -80,9 +86,13 @@ public final class ModelRepository implements ModelRepositoryPort, ModelDiagnost
         if (modelName == null || modelName.isBlank()) {
             return;
         }
-        loadCoordinator.removeMatching(key -> key.endsWith(":" + modelName), this::cleanupLoadedResult);
+        loadCoordinator.removeMatching(key -> matchesModelKey(key, modelName), this::cleanupLoadedResult);
         runtimeAccessPort.clearPreloadedTextures();
-        modelCache.removeMatching(key -> key.endsWith(":" + modelName), this::disposeModel);
+        modelCache.removeMatching(key -> matchesModelKey(key, modelName), this::disposeModel);
+    }
+
+    private static boolean matchesModelKey(String key, String modelName) {
+        return key.endsWith(":" + modelName) || key.contains(":" + modelName + ":pmx:");
     }
 
     @Override
@@ -124,6 +134,33 @@ public final class ModelRepository implements ModelRepositoryPort, ModelDiagnost
     }
 
     @Override
+    public int loadedWorldModelCount() {
+        final int[] count = {0};
+        modelCache.forEach((key, entry) -> {
+            if (count[0] >= 2 || entry == null || entry.value == null
+                    || entry.value.modelInstance() == null
+                    || entry.value.modelInstance().getModelHandle() == 0L) return;
+            if (entry.value.requestKey().subjectKind() != ModelSubjectKind.PAPERDOLL
+                    && !entry.value.requestKey().isHeldItem()
+                    && !entry.value.requestKey().isVfxProp()) count[0]++;
+        });
+        if (count[0] >= 2) return count[0];
+        try {
+            for (ManagedModel externalModel : extensionPort.additionalLoadedModels()) {
+                if (externalModel == null || externalModel.modelInstance() == null
+                        || externalModel.modelInstance().getModelHandle() == 0L
+                        || externalModel.requestKey().subjectKind() == ModelSubjectKind.PAPERDOLL
+                        || externalModel.requestKey().isHeldItem()
+                        || externalModel.requestKey().isVfxProp()) continue;
+                if (++count[0] >= 2) return count[0];
+            }
+        } catch (Exception e) {
+            logger.warn("Failed to count external managed models", e);
+        }
+        return count[0];
+    }
+
+    @Override
     public int totalModelsLoaded() {
         return totalModelsLoaded.get();
     }
@@ -144,7 +181,7 @@ public final class ModelRepository implements ModelRepositoryPort, ModelDiagnost
                 return null;
             }
 
-            ManagedModel managedModel = createManagedModel(requestKey, modelInstance);
+            ManagedModel managedModel = createManagedModel(requestKey, modelInstance, result);
             return managedModel;
         } catch (Exception e) {
             logger.error("Failed to finalize model: {}", requestKey, e);
@@ -153,7 +190,38 @@ public final class ModelRepository implements ModelRepositoryPort, ModelDiagnost
         }
     }
 
-    private ManagedModel createManagedModel(ModelRequestKey requestKey, ModelInstance modelInstance) {
+    private ManagedModel createManagedModel(ModelRequestKey requestKey,
+                                            ModelInstance modelInstance,
+                                            ModelLoadCoordinator.AsyncLoadResult result) {
+        if (requestKey.isVfxProp()) {
+            ManagedModel managedModel = new ManagedModel(
+                    requestKey,
+                    requestKey.modelName(),
+                    modelInstance,
+                    new Properties(),
+                    ModelRenderProperties.DEFAULT,
+                    result.modelInfo,
+                    result.vfxManifestResult,
+                    result.resolvedActorRoot);
+            runtimeAccessPort.configureVfxPropPose(modelInstance.getModelHandle());
+            return managedModel;
+        }
+        if (requestKey.subjectKind() == ModelSubjectKind.SCENE) {
+            Properties properties = new Properties();
+            ModelPropertiesLoader.loadFromDirectory(modelInstance.getModelDir(), properties);
+            ManagedModel managedModel = new ManagedModel(
+                    requestKey,
+                    requestKey.modelName(),
+                    modelInstance,
+                    properties,
+                    ModelRenderProperties.from(properties),
+                    result.modelInfo,
+                    result.vfxManifestResult,
+                    result.resolvedActorRoot);
+            modelInstance.resetPhysics();
+            runtimeAccessPort.configurePropPose(modelInstance.getModelHandle());
+            return managedModel;
+        }
         ModelConfigData config = ModelConfigManager.getConfig(requestKey.modelName());
         Properties properties = loadProperties(requestKey.modelName());
         ManagedModel managedModel = new ManagedModel(
@@ -161,10 +229,20 @@ public final class ModelRepository implements ModelRepositoryPort, ModelDiagnost
                 requestKey.modelName(),
                 modelInstance,
                 properties,
-                ModelRenderProperties.from(properties));
-        initializePhysicsOptions(modelInstance, config);
-        modelInstance.changeAnim(managedModel.animationLibrary().animation("idle"), 0);
-        applyMaterialVisibility(modelInstance.getModelHandle(), requestKey.modelName(), config);
+                ModelRenderProperties.from(properties),
+                result.modelInfo,
+                result.vfxManifestResult,
+                result.resolvedActorRoot);
+        // Prop PMX is independent geometry, not an alternate character skeleton.
+        // Do not apply the character idle VMD or material indices to this model.
+        if (requestKey.isHeldItem()) {
+            // A prop's authored VMD must not be overwritten by character blink/look automation.
+            runtimeAccessPort.configurePropPose(modelInstance.getModelHandle());
+        } else {
+            initializePhysicsOptions(modelInstance, config);
+            modelInstance.changeAnim(managedModel.idleAnimation(), 0);
+            applyMaterialVisibility(modelInstance.getModelHandle(), requestKey.modelName(), config);
+        }
         return managedModel;
     }
 

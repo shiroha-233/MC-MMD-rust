@@ -58,6 +58,9 @@ public class DefaultMorphWheelService implements MorphWheelService {
             options.add(new MorphOption(entry.displayName, entry.morphName, filePath, syncToken, false));
         }
         options.add(new MorphOption(
+                net.minecraft.network.chat.Component.translatable("gui.mmdskin.reset_pose").getString(),
+                ExpressionSelectionCodec.RESET_POSE_TOKEN, null, ExpressionSelectionCodec.RESET_POSE_TOKEN, true));
+        options.add(new MorphOption(
                 net.minecraft.network.chat.Component.translatable("gui.mmdskin.reset_morph").getString(),
                 ExpressionSelectionCodec.RESET_TOKEN,
                 null,
@@ -108,14 +111,23 @@ public class DefaultMorphWheelService implements MorphWheelService {
             ExpressionSelection resolvedSelection = selection.type() == ExpressionSelection.Type.FILE
                     ? ExpressionSelection.file(filePath)
                     : selection;
-            Long modelHandle = resolveModelHandle();
-            if (modelHandle == null) {
-                return false;
+            ManagedModel model = resolveManagedModel();
+            if (model == null) return false;
+            if (resolvedSelection.type() == ExpressionSelection.Type.FILE) {
+                var result = com.shiroha.mmdskin.player.runtime.VpdPosePlayback.apply(model, filePath, "local_player");
+                com.shiroha.mmdskin.player.runtime.MmdSkinRendererPlayerHelper.reportVpdResult(Minecraft.getInstance().player,
+                        filePath == null ? "" : new java.io.File(filePath).getName(), result);
+                return result.applied();
             }
-            return ExpressionApplicationService.apply(modelHandle, resolvedSelection, "local_player");
+            boolean applied = ExpressionApplicationService.apply(model.modelInstance().getModelHandle(), resolvedSelection, "local_player");
+            if (applied && (resolvedSelection.type() == ExpressionSelection.Type.RESET_POSE
+                    || resolvedSelection.type() == ExpressionSelection.Type.RESET)) {
+                com.shiroha.mmdskin.player.runtime.VpdPosePlayback.resumeAfterReset(model);
+            }
+            return applied;
         }
 
-        private Long resolveModelHandle() {
+        private ManagedModel resolveManagedModel() {
             Minecraft minecraft = Minecraft.getInstance();
             if (minecraft.player == null) {
                 return null;
@@ -135,7 +147,7 @@ public class DefaultMorphWheelService implements MorphWheelService {
                 logger.warn("Cannot resolve current player model {}", selectedModel);
                 return null;
             }
-            return model.modelInstance().getModelHandle();
+            return model;
         }
     }
 }

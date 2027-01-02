@@ -11,6 +11,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AnimationStateManagerTest {
     @Test
+    void walkSettlesDuringFinalCoastingTicksButNotWhileMovingSlowlyOnPurpose() {
+        assertTrue(AnimationStateManager.coastingToRest(0.018, -0.012, 0, 0));
+        assertFalse(AnimationStateManager.coastingToRest(0.023, 0.023, 0, 0));
+        assertFalse(AnimationStateManager.coastingToRest(-0.08, 0, 0, 0));
+        assertFalse(AnimationStateManager.coastingToRest(0.003, 0, 0.01f, 0));
+        assertFalse(AnimationStateManager.coastingToRest(0, -0.003, 0, -0.01f));
+    }
+
+    @Test
     void shouldResolveDrinkAnimationForEatAndDrinkTriggers() {
         assertEquals("Drink", AnimationStateManager.resolveUseTriggerAnimationName(UseAnim.DRINK));
         assertEquals("Drink", AnimationStateManager.resolveUseTriggerAnimationName(UseAnim.EAT));

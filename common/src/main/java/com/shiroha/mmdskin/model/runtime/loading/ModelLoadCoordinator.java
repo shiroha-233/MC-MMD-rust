@@ -1,8 +1,19 @@
 package com.shiroha.mmdskin.model.runtime.loading;
 
 import com.shiroha.mmdskin.asset.catalog.ModelCatalogEntry;
+import com.shiroha.mmdskin.asset.catalog.VfxPropAssetResolver;
 import com.shiroha.mmdskin.model.port.ModelRuntimeAccessPort;
 import com.shiroha.mmdskin.model.runtime.ManagedModel;
+import com.shiroha.mmdskin.model.runtime.ModelRequestKey;
+import com.shiroha.mmdskin.model.runtime.ModelSubjectKind;
+import com.shiroha.mmdskin.scene.client.SceneModelCatalog;
+import com.shiroha.mmdskin.vfx.VfxDiagnostic;
+import com.shiroha.mmdskin.vfx.VfxManifest;
+import com.shiroha.mmdskin.vfx.VfxManifestLoader;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -30,11 +41,24 @@ public final class ModelLoadCoordinator {
         public final long modelHandle;
         public final ModelCatalogEntry modelInfo;
         public final String modelName;
+        public final VfxManifest.LoadResult vfxManifestResult;
+        public final Path resolvedActorRoot;
 
         AsyncLoadResult(long modelHandle, ModelCatalogEntry modelInfo, String modelName) {
+            this(modelHandle, modelInfo, modelName, new VfxManifest.LoadResult.Absent(), null);
+        }
+
+        AsyncLoadResult(long modelHandle,
+                        ModelCatalogEntry modelInfo,
+                        String modelName,
+                        VfxManifest.LoadResult vfxManifestResult,
+                        Path resolvedActorRoot) {
             this.modelHandle = modelHandle;
             this.modelInfo = modelInfo;
             this.modelName = modelName;
+            this.vfxManifestResult = vfxManifestResult != null
+                    ? vfxManifestResult : new VfxManifest.LoadResult.Absent();
+            this.resolvedActorRoot = resolvedActorRoot;
         }
     }
 
@@ -88,6 +112,26 @@ public final class ModelLoadCoordinator {
     public ManagedModel resolveOrQueue(String fullCacheKey,
                                        String modelName,
                                        Function<AsyncLoadResult, ManagedModel> finalizer) {
+        return resolveOrQueue(fullCacheKey, modelName, "", finalizer);
+    }
+
+    public ManagedModel resolveOrQueue(String fullCacheKey,
+                                       String modelName,
+                                       String pmxVariant,
+                                       Function<AsyncLoadResult, ManagedModel> finalizer) {
+        return resolveOrQueue(new ModelRequestKey(ModelSubjectKind.OTHER, "unknown", modelName, pmxVariant),
+                fullCacheKey, finalizer);
+    }
+
+    public ManagedModel resolveOrQueue(ModelRequestKey requestKey,
+                                       Function<AsyncLoadResult, ManagedModel> finalizer) {
+        return resolveOrQueue(requestKey, requestKey.cacheKey(), finalizer);
+    }
+
+    private ManagedModel resolveOrQueue(ModelRequestKey requestKey,
+                                        String fullCacheKey,
+                                        Function<AsyncLoadResult, ManagedModel> finalizer) {
+        String modelName = requestKey.modelName();
         PendingLoad pendingLoad = pendingLoads.get(fullCacheKey);
         if (pendingLoad != null) {
             Future<AsyncLoadResult> future = pendingLoad.future();
@@ -104,15 +148,27 @@ public final class ModelLoadCoordinator {
         }
         failedLoads.remove(fullCacheKey);
 
-        ModelCatalogEntry modelInfo = ModelCatalogEntry.findByFolderName(modelName);
+        // Scene folders belong to SceneModel, even when a character has the same folder name.
+        Path resolvedActorRoot = null;
+        ModelCatalogEntry modelInfo;
+        if (requestKey.subjectKind() == ModelSubjectKind.SCENE) {
+            modelInfo = SceneModelCatalog.getInstance().findByFolderName(modelName).orElse(null);
+        } else if (requestKey.isVfxProp()) {
+            resolvedActorRoot = VfxPropAssetResolver.resolveActorRoot(modelName);
+            modelInfo = VfxPropAssetResolver.resolveProp(modelName, requestKey.pmxVariant());
+        } else if (requestKey.isHeldItem()) {
+            modelInfo = com.shiroha.mmdskin.asset.catalog.HeldPmxAssets.resolve(modelName, requestKey.pmxVariant());
+        } else {
+            modelInfo = ModelCatalogEntry.resolveModelFile(modelName, requestKey.pmxVariant());
+        }
         if (modelInfo == null) {
-            if (missingModels.add(modelName)) {
-                logger.warn("模型本地不存在，跳过加载: {}", modelName);
+            if (missingModels.add(fullCacheKey)) {
+                logger.warn("模型本地不存在，跳过加载: {}", fullCacheKey);
             }
             return null;
         }
 
-        startBackgroundLoad(fullCacheKey, modelInfo, modelName);
+        startBackgroundLoad(requestKey, fullCacheKey, modelInfo, modelName, resolvedActorRoot);
         return null;
     }
 
@@ -151,12 +207,17 @@ public final class ModelLoadCoordinator {
         failedLoads.clear();
     }
 
-    private void startBackgroundLoad(String fullCacheKey, ModelCatalogEntry modelInfo, String modelName) {
+    private void startBackgroundLoad(ModelRequestKey requestKey,
+                                     String fullCacheKey,
+                                     ModelCatalogEntry modelInfo,
+                                     String modelName,
+                                     Path resolvedActorRoot) {
         long startTime = System.currentTimeMillis();
 
         PendingLoad pendingLoad = new PendingLoad();
         FutureTask<AsyncLoadResult> future = new FutureTask<>(
-                () -> loadModelHandle(fullCacheKey, modelInfo, modelName, startTime, pendingLoad));
+                () -> loadModelHandle(requestKey, fullCacheKey, modelInfo, modelName, resolvedActorRoot,
+                        startTime, pendingLoad));
         pendingLoad.attach(future);
         if (pendingLoads.putIfAbsent(fullCacheKey, pendingLoad) != null) {
             return;
@@ -172,9 +233,11 @@ public final class ModelLoadCoordinator {
         }
     }
 
-    private AsyncLoadResult loadModelHandle(String fullCacheKey,
+    private AsyncLoadResult loadModelHandle(ModelRequestKey requestKey,
+                                            String fullCacheKey,
                                             ModelCatalogEntry modelInfo,
                                             String modelName,
+                                            Path initialActorRoot,
                                             long startTime,
                                             PendingLoad pendingLoad) {
         long handle = 0;
@@ -193,6 +256,28 @@ public final class ModelLoadCoordinator {
                 return null;
             }
 
+            Path actorRoot = initialActorRoot;
+            VfxManifest.LoadResult vfxResult = new VfxManifest.LoadResult.Absent();
+
+            if (requestKey.isVfxProp()) {
+                // Validate all indirect texture paths strictly inside actor root BEFORE pre-decoding.
+                VfxPropAssetResolver.IndirectTextureCheck texCheck =
+                        validateVfxPropIndirectTextures(handle, actorRoot, Path.of(modelInfo.getFolderPath()));
+                if (!texCheck.valid()) {
+                    logger.warn("[VFX] {} model={} path={} reason={} action=discard_vfx_prop",
+                            VfxDiagnostic.Code.ASSET_OUTSIDE_ROOT, modelName,
+                            texCheck.offendingPath(), texCheck.reason());
+                    runtimeAccessPort.deleteModel(handle);
+                    return null;
+                }
+            } else if ((requestKey.subjectKind() == ModelSubjectKind.PLAYER
+                    || requestKey.subjectKind() == ModelSubjectKind.OTHER && requestKey.subjectId().startsWith("vfx-preview/"))
+                    && !modelInfo.isPMD() && !modelInfo.isVRM() && !modelInfo.isGLTF()) {
+                actorRoot = safeRealPath(Path.of(modelInfo.getFolderPath()));
+                vfxResult = VfxManifestLoader.loadForModel(actorRoot, modelInfo.getModelFileName());
+                logVfxManifestDiagnosticsOnce(modelInfo.getModelFileName(), vfxResult);
+            }
+
             logger.info("[异步加载] 模型解析完成 ({}ms)，开始预解码纹理: {}", elapsed, modelName);
             preloadModelTextures(handle, modelInfo.getFolderPath());
 
@@ -204,7 +289,7 @@ public final class ModelLoadCoordinator {
 
             long totalElapsed = System.currentTimeMillis() - startTime;
             logger.info("[异步加载] 后台加载全部完成 ({}ms): {}", totalElapsed, modelName);
-            return new AsyncLoadResult(handle, modelInfo, modelName);
+            return new AsyncLoadResult(handle, modelInfo, modelName, vfxResult, actorRoot);
         } catch (Exception e) {
             long elapsed = System.currentTimeMillis() - startTime;
             logger.error("[异步加载] 后台加载异常 ({}ms): {}", elapsed, modelName, e);
@@ -220,6 +305,9 @@ public final class ModelLoadCoordinator {
     }
 
     private long loadNativeModel(ModelCatalogEntry modelInfo) {
+        if (modelInfo.isGLTF()) {
+            return runtimeAccessPort.loadGltfModel(modelInfo.getModelFilePath(), modelInfo.getFolderPath(), 3);
+        }
         if (modelInfo.isVRM()) {
             return runtimeAccessPort.loadVrmModel(modelInfo.getModelFilePath(), modelInfo.getFolderPath(), 3);
         }
@@ -234,14 +322,73 @@ public final class ModelLoadCoordinator {
             int materialCount = runtimeAccessPort.getMaterialCount(modelHandle);
             for (int i = 0; i < materialCount; i++) {
                 String texturePath = runtimeAccessPort.getMaterialTexturePath(modelHandle, i);
-                if (texturePath == null || texturePath.isEmpty()) {
-                    continue;
+                if (texturePath != null && !texturePath.isEmpty()) {
+                    runtimeAccessPort.preloadTexture(texturePath, "diffuse",
+                            "preload modelHandle=" + modelHandle + " materialIndex=" + i);
                 }
-                runtimeAccessPort.preloadTexture(texturePath);
+                int mode = runtimeAccessPort.getMaterialSphereTextureMode(modelHandle, i);
+                String sphere = runtimeAccessPort.getMaterialSphereTexturePath(modelHandle, i);
+                if ((mode == 1 || mode == 2) && sphere != null && !sphere.isEmpty()) {
+                    runtimeAccessPort.preloadTexture(sphere, "sphere",
+                            "preload modelHandle=" + modelHandle + " materialIndex=" + i);
+                }
             }
-            runtimeAccessPort.preloadTexture(modelDir + "/lightMap.png");
+            runtimeAccessPort.preloadTexture(modelDir + "/lightMap.png", "light-map",
+                    "preload modelHandle=" + modelHandle);
         } catch (Exception e) {
             logger.warn("[异步加载] 纹理预解码部分失败（不影响后续加载）", e);
+        }
+    }
+
+    private VfxPropAssetResolver.IndirectTextureCheck validateVfxPropIndirectTextures(
+            long modelHandle, Path actorRoot, Path modelDir) {
+        List<String> diffusePaths = new ArrayList<>();
+        List<String> spherePaths = new ArrayList<>();
+        try {
+            int materialCount = runtimeAccessPort.getMaterialCount(modelHandle);
+            for (int i = 0; i < materialCount; i++) {
+                String diffuse = runtimeAccessPort.getMaterialTexturePath(modelHandle, i);
+                if (diffuse != null && !diffuse.isEmpty()) {
+                    diffusePaths.add(diffuse);
+                }
+                int mode = runtimeAccessPort.getMaterialSphereTextureMode(modelHandle, i);
+                String sphere = runtimeAccessPort.getMaterialSphereTexturePath(modelHandle, i);
+                if ((mode == 1 || mode == 2) && sphere != null && !sphere.isEmpty()) {
+                    spherePaths.add(sphere);
+                }
+            }
+        } catch (Exception e) {
+            return VfxPropAssetResolver.IndirectTextureCheck.rejected(
+                    modelDir.toString(), "Failed to inspect prop texture paths: " + e.getMessage());
+        }
+        return VfxPropAssetResolver.validateIndirectTextures(actorRoot, modelDir, diffusePaths, spherePaths);
+    }
+
+    private static Path safeRealPath(Path path) {
+        try {
+            return path.toRealPath();
+        } catch (IOException e) {
+            return path.normalize();
+        }
+    }
+
+    private static void logVfxManifestDiagnosticsOnce(String modelFile, VfxManifest.LoadResult result) {
+        List<VfxDiagnostic> diagnostics;
+        if (result instanceof VfxManifest.LoadResult.Valid valid) {
+            diagnostics = valid.diagnostics();
+        } else if (result instanceof VfxManifest.LoadResult.Rejected rejected) {
+            diagnostics = rejected.diagnostics();
+        } else {
+            diagnostics = List.of();
+        }
+        for (VfxDiagnostic d : diagnostics) {
+            if (d.severity() == VfxDiagnostic.Severity.ERROR) {
+                logger.warn("[VFX] {} model={} effect={} field={} reason={} action={}",
+                        d.code(), modelFile, d.effectId(), d.fieldPath(), d.reason(), d.degradationAction());
+            } else {
+                logger.info("[VFX] {} model={} effect={} field={} reason={} action={}",
+                        d.code(), modelFile, d.effectId(), d.fieldPath(), d.reason(), d.degradationAction());
+            }
         }
     }
 

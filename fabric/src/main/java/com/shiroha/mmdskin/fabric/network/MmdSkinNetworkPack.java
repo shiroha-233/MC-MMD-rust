@@ -8,6 +8,7 @@ import com.shiroha.mmdskin.compat.maid.runtime.MaidMMDModelManager;
 import com.shiroha.mmdskin.player.animation.PendingAnimSignalCache;
 import com.shiroha.mmdskin.player.sync.PlayerModelSyncService;
 import com.shiroha.mmdskin.player.runtime.MmdSkinRendererPlayerHelper;
+import com.shiroha.mmdskin.player.runtime.RemoteVpdActions;
 import com.shiroha.mmdskin.player.sync.MorphSyncHelper;
 import com.shiroha.mmdskin.ui.network.NetworkOpCode;
 
@@ -114,9 +115,10 @@ public class MmdSkinNetworkPack {
         Player target = mc.level.getPlayerByUUID(playerUUID);
         switch (opCode) {
             case NetworkOpCode.CUSTOM_ANIM -> {
-                if (target != null) MmdSkinRendererPlayerHelper.CustomAnim(target, data);
+                if (target != null) RemoteVpdActions.receive(target, data);
             }
             case NetworkOpCode.MODEL_SELECT -> {
+                RemoteVpdActions.cancel(playerUUID);
                 PlayerModelSyncService.onRemotePlayerModelReceived(playerUUID, data);
             }
             case NetworkOpCode.MORPH_SYNC -> {

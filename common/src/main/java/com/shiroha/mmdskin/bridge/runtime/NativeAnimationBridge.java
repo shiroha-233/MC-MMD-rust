@@ -41,9 +41,19 @@ public final class NativeAnimationBridge implements NativeAnimationPort {
         return NativeFunc.GetInst().GetAnimMaxFrame(animationHandle);
     }
 
+    @Override public float getCameraEndFrame(long handle) { return NativeFunc.GetInst().GetCameraEndFrame(handle); }
+    @Override public float getMotionEndFrame(long handle) { return NativeFunc.GetInst().GetMotionEndFrame(handle); }
+
     @Override
     public void seekLayer(long modelHandle, long layer, float frame) {
+        NativePoseInputs.changed(modelHandle);
         NativeFunc.GetInst().SeekLayer(modelHandle, layer, frame);
+    }
+
+    @Override
+    public void setLayerSpeed(long modelHandle, long layer, float speed) {
+        NativePoseInputs.changed(modelHandle);
+        NativeFunc.GetInst().SetLayerSpeed(modelHandle, layer, speed);
     }
 
     @Override

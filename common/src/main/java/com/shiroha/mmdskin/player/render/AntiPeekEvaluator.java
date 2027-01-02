@@ -2,13 +2,14 @@ package com.shiroha.mmdskin.player.render;
 
 import com.shiroha.mmdskin.config.RuntimeConfigPort;
 import com.shiroha.mmdskin.config.RuntimeConfigPortHolder;
+import com.shiroha.mmdskin.render.effect.PelvisVeilMode;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * 直播防走光与特殊状态（如游泳）角色隐藏/虚化评估器。
+ * 直播防走光与特殊状态（游泳/鞘翅滑翔）下的可见性、骨盆局部遮罩评估器。
  */
 public final class AntiPeekEvaluator {
 
@@ -19,10 +20,13 @@ public final class AntiPeekEvaluator {
      *
      * @param fullyHidden 是否完全隐藏（不进行任何渲染）
      * @param alpha       当前透明度调制因子（0.0 ~ 1.0）
+     * @param veilMode    骨盆半透明遮罩模式（NONE / SWIMMING_WATER / ELYTRA_WIND）
      */
-    public record Result(boolean fullyHidden, float alpha) {
-        public static final Result NORMAL = new Result(false, 1.0f);
-        public static final Result HIDDEN = new Result(true, 0.0f);
+    public record Result(boolean fullyHidden, float alpha, PelvisVeilMode veilMode) {
+        public static final Result NORMAL = new Result(false, 1.0f, PelvisVeilMode.NONE);
+        public static final Result HIDDEN = new Result(true, 0.0f, PelvisVeilMode.NONE);
+        public static final Result SWIMMING_VEIL = new Result(false, 1.0f, PelvisVeilMode.SWIMMING_WATER);
+        public static final Result ELYTRA_VEIL = new Result(false, 1.0f, PelvisVeilMode.ELYTRA_WIND);
     }
 
     /**
@@ -45,19 +49,19 @@ public final class AntiPeekEvaluator {
         }
 
         boolean swimming = player.isSwimming() || player.isVisuallySwimming();
+        boolean fallFlying = player.isFallFlying();
         boolean passenger = player.isPassenger();
 
-        // 规则 1：只要处于第一人称且在游泳或乘坐载具状态，必定隐藏第一人称角色模型
-        if (firstPersonView && (swimming || passenger)) {
-            return Result.HIDDEN;
-        }
-
         RuntimeConfigPort config = RuntimeConfigPortHolder.get();
-
-        // 规则 2：开启防走光模式时，若处于游泳状态，直接隐藏以防止水下异常穿模与走光
-        if (config.isAntiPeekModeEnabled() && swimming) {
-            return Result.HIDDEN;
-        }
+        Result special = specialState(
+                firstPersonView,
+                swimming,
+                fallFlying,
+                passenger,
+                config.isAntiPeekModeEnabled(),
+                config.isSwimmingPelvisVeilEnabled(),
+                config.isElytraPelvisVeilEnabled());
+        if (special != Result.NORMAL) return special;
 
         // 规则 3：防走光模式下的第三人称低机位仰角判定
         if (!config.isAntiPeekModeEnabled() || firstPersonView) {
@@ -122,6 +126,21 @@ public final class AntiPeekEvaluator {
             return Result.HIDDEN;
         }
 
-        return new Result(false, smoothAlpha);
+        return new Result(false, smoothAlpha, PelvisVeilMode.NONE);
+    }
+
+    static Result specialState(boolean firstPerson,
+                               boolean swimming,
+                               boolean fallFlying,
+                               boolean passenger,
+                               boolean antiPeekEnabled,
+                               boolean swimmingVeilEnabled,
+                               boolean elytraVeilEnabled) {
+        if (firstPerson && (swimming || passenger)) return Result.HIDDEN;
+        if (firstPerson) return Result.NORMAL;
+        // 鞘翅滑翔与游泳保留整身可见性，改由骨盆局部气流/水波纹遮罩按视角动态覆盖。
+        if (fallFlying && (elytraVeilEnabled || antiPeekEnabled)) return Result.ELYTRA_VEIL;
+        if (swimming && (swimmingVeilEnabled || antiPeekEnabled)) return Result.SWIMMING_VEIL;
+        return Result.NORMAL;
     }
 }

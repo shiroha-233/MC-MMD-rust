@@ -16,24 +16,51 @@ pub(crate) fn convert_materials(
         .map(|(i, _)| format!(".vrm_tex_{}.png", i))
         .collect();
 
+    let materials = convert_gltf_materials(document, Some(vrm_extensions));
+
+    (materials, texture_paths)
+}
+
+/// 将 glTF 材质转换为 MmdMaterial（可选 VRM MToon 扩展；无材质时补默认材质）
+pub(crate) fn convert_gltf_materials(
+    document: &gltf::Document,
+    vrm_extensions: Option<&VrmExtensions>,
+) -> Vec<MmdMaterial> {
     let texture_to_image: Vec<usize> = document
         .textures()
         .map(|tex| tex.source().index())
         .collect();
 
-    let materials = document
+    let mut materials: Vec<MmdMaterial> = document
         .materials()
         .enumerate()
         .map(|(idx, mat)| convert_single_material(&mat, vrm_extensions, idx, &texture_to_image))
         .collect();
 
-    (materials, texture_paths)
+    if materials.is_empty() {
+        materials.push(MmdMaterial {
+            name: "default".to_string(),
+            diffuse: Vec4::ONE,
+            specular: Vec3::ZERO,
+            specular_strength: 0.0,
+            ambient: Vec3::splat(0.5),
+            edge_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            edge_scale: 1.0,
+            texture_index: -1,
+            environment_index: -1,
+            environment_blend_mode: 0,
+            toon_index: -1,
+            draw_flags: 0,
+        });
+    }
+
+    materials
 }
 
 /// 转换单个 glTF 材质
 fn convert_single_material(
     mat: &gltf::Material,
-    vrm_extensions: &VrmExtensions,
+    vrm_extensions: Option<&VrmExtensions>,
     material_index: usize,
     texture_to_image: &[usize],
 ) -> MmdMaterial {
@@ -42,10 +69,11 @@ fn convert_single_material(
     let base_color = pbr.base_color_factor();
 
     let texture_index = resolve_texture_index(&pbr, texture_to_image);
-    let mtoon = vrm_extensions
-        .mtoon_materials
-        .get(material_index)
-        .and_then(|m| m.as_ref());
+    let mtoon = vrm_extensions.and_then(|ext| {
+        ext.mtoon_materials
+            .get(material_index)
+            .and_then(|m| m.as_ref())
+    });
 
     let (diffuse, specular, specular_strength, ambient, edge_color, edge_scale) =
         if let Some(mtoon) = mtoon {
@@ -69,6 +97,7 @@ fn convert_single_material(
         edge_scale,
         texture_index,
         environment_index: -1,
+        environment_blend_mode: 0,
         toon_index: -1,
         draw_flags,
     }

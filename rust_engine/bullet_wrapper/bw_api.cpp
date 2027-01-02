@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <vector>
 
@@ -111,181 +112,8 @@ struct KinematicDynamicFilter : public btOverlapFilterCallback {
     }
 };
 
-class BW_KinematicStepWorld final : public btDiscreteDynamicsWorld {
-    struct KinematicTrack {
-        btRigidBody* body;
-        btTransform start;
-        btTransform target;
-    };
-
-    std::vector<KinematicTrack> kinematicTracks;
-    btScalar batchDuration = 0;
-    btScalar elapsedDuration = 0;
-
-    static void constrainRenderPrediction(
-        btRigidBody* body, const btManifoldPoint& point, const btVector3& normal, bool isBodyA) {
-        if (!body || body->isStaticOrKinematicObject() || !body->getMotionState()) {
-            return;
-        }
-
-        const btTransform& solved = body->getCenterOfMassTransform();
-        btTransform predicted;
-        body->getMotionState()->getWorldTransform(predicted);
-        const btVector3 worldPoint = isBodyA
-            ? point.getPositionWorldOnA()
-            : point.getPositionWorldOnB();
-        const btVector3 localPoint = solved.invXform(worldPoint);
-        const btVector3 rotationDelta =
-            predicted.getBasis() * localPoint - solved.getBasis() * localPoint;
-        if (rotationDelta.dot(normal) < -SIMD_EPSILON) {
-            predicted.setBasis(solved.getBasis());
-        }
-
-        btVector3 translation = predicted.getOrigin() - solved.getOrigin();
-        const btScalar inward = translation.dot(normal);
-        if (inward < 0.0f) {
-            translation -= normal * inward;
-            predicted.setOrigin(solved.getOrigin() + translation);
-        }
-        body->getMotionState()->setWorldTransform(predicted);
-    }
-
-    static bool predictionMovesIntoContact(
-        btRigidBody* body, const btManifoldPoint& point, const btVector3& normal, bool isBodyA) {
-        if (!body || body->isStaticOrKinematicObject() || !body->getMotionState()) {
-            return false;
-        }
-        const btTransform& solved = body->getCenterOfMassTransform();
-        btTransform predicted;
-        body->getMotionState()->getWorldTransform(predicted);
-        const btVector3 worldPoint = isBodyA
-            ? point.getPositionWorldOnA()
-            : point.getPositionWorldOnB();
-        const btVector3 localPoint = solved.invXform(worldPoint);
-        const btVector3 pointDelta = predicted * localPoint - worldPoint;
-        return pointDelta.dot(normal) < -SIMD_EPSILON;
-    }
-
-public:
-    using btDiscreteDynamicsWorld::btDiscreteDynamicsWorld;
-
-    btScalar renderTimeOffset() const {
-        if (m_fixedTimeStep <= 0 || m_localTime < 0 || m_localTime >= m_fixedTimeStep) {
-            return 0;
-        }
-        return m_localTime;
-    }
-
-    void syncRenderStates() {
-        const btScalar offset = renderTimeOffset();
-        for (int i = 0; i < m_nonStaticRigidBodies.size(); ++i) {
-            btRigidBody* body = m_nonStaticRigidBodies[i];
-            if (body->isStaticOrKinematicObject() || !body->getMotionState()) {
-                continue;
-            }
-
-            const btTransform& solved = body->getCenterOfMassTransform();
-            if (offset <= SIMD_EPSILON) {
-                body->getMotionState()->setWorldTransform(solved);
-                continue;
-            }
-
-            btTransform predicted;
-            btTransformUtil::integrateTransform(
-                solved, body->getLinearVelocity(), body->getAngularVelocity(), offset, predicted);
-            body->getMotionState()->setWorldTransform(predicted);
-        }
-
-        // 接触约束只扫流形，避免按刚体重复遍历全世界。
-        for (int pass = 0; pass < 4; ++pass) {
-            for (int i = 0; i < getDispatcher()->getNumManifolds(); ++i) {
-                const btPersistentManifold* manifold = getDispatcher()->getManifoldByIndexInternal(i);
-                btRigidBody* bodyA = btRigidBody::upcast(
-                    const_cast<btCollisionObject*>(manifold->getBody0()));
-                btRigidBody* bodyB = btRigidBody::upcast(
-                    const_cast<btCollisionObject*>(manifold->getBody1()));
-                for (int j = 0; j < manifold->getNumContacts(); ++j) {
-                    const btManifoldPoint& point = manifold->getContactPoint(j);
-                    if (point.getDistance() > 0.0f) {
-                        continue;
-                    }
-                    constrainRenderPrediction(bodyA, point, point.m_normalWorldOnB, true);
-                    constrainRenderPrediction(bodyB, point, -point.m_normalWorldOnB, false);
-                }
-            }
-        }
-
-        // 斜向法线反复投影仍冲突时，退回真实解算姿态。
-        for (int i = 0; i < getDispatcher()->getNumManifolds(); ++i) {
-            const btPersistentManifold* manifold = getDispatcher()->getManifoldByIndexInternal(i);
-            btRigidBody* bodyA = btRigidBody::upcast(
-                const_cast<btCollisionObject*>(manifold->getBody0()));
-            btRigidBody* bodyB = btRigidBody::upcast(
-                const_cast<btCollisionObject*>(manifold->getBody1()));
-            for (int j = 0; j < manifold->getNumContacts(); ++j) {
-                const btManifoldPoint& point = manifold->getContactPoint(j);
-                if (point.getDistance() > 0.0f) {
-                    continue;
-                }
-                if (predictionMovesIntoContact(bodyA, point, point.m_normalWorldOnB, true)) {
-                    bodyA->getMotionState()->setWorldTransform(bodyA->getCenterOfMassTransform());
-                }
-                if (predictionMovesIntoContact(bodyB, point, -point.m_normalWorldOnB, false)) {
-                    bodyB->getMotionState()->setWorldTransform(bodyB->getCenterOfMassTransform());
-                }
-            }
-        }
-    }
-
-protected:
-    void saveKinematicState(btScalar timeStep) override {
-        kinematicTracks.clear();
-        batchDuration = timeStep;
-        elapsedDuration = 0;
-
-        for (int i = 0; i < m_collisionObjects.size(); ++i) {
-            btRigidBody* body = btRigidBody::upcast(m_collisionObjects[i]);
-            if (!body || body->getActivationState() == ISLAND_SLEEPING || !body->isKinematicObject()) {
-                continue;
-            }
-
-            btMotionState* motionState = body->getMotionState();
-            if (!motionState) {
-                // 无 MotionState 时保留 Bullet 的原始端点速度计算。
-                body->saveKinematicState(timeStep);
-                continue;
-            }
-
-            btTransform target;
-            motionState->getWorldTransform(target);
-            kinematicTracks.push_back({body, body->getWorldTransform(), target});
-        }
-    }
-
-    void internalSingleStepSimulation(btScalar timeStep) override {
-        if (batchDuration > btScalar(0) && !kinematicTracks.empty()) {
-            elapsedDuration = btMin(elapsedDuration + timeStep, batchDuration);
-            const btScalar fraction = elapsedDuration / batchDuration;
-            for (const KinematicTrack& track : kinematicTracks) {
-                btMotionState* motionState = track.body->getMotionState();
-                if (!motionState) {
-                    continue;
-                }
-
-                btTransform pose;
-                pose.setOrigin(track.start.getOrigin().lerp(track.target.getOrigin(), fraction));
-                pose.setRotation(track.start.getRotation().slerp(track.target.getRotation(), fraction));
-                motionState->setWorldTransform(pose);
-                track.body->saveKinematicState(timeStep);
-            }
-        }
-
-        btDiscreteDynamicsWorld::internalSingleStepSimulation(timeStep);
-        if (elapsedDuration >= batchDuration) {
-            kinematicTracks.clear();
-        }
-    }
-};
+#include "bw_kinematic_world.h"
+#include "bw_parallel_runtime.h"
 
 struct BW_World {
     btDefaultCollisionConfiguration* config;
@@ -294,22 +122,59 @@ struct BW_World {
     btSequentialImpulseConstraintSolver* solver;
     BW_KinematicStepWorld* world;
     KinematicDynamicFilter* kinematicFilter;
+    uint64_t stepSerial;
+    int simulatedSubsteps;
+    int requestedSubsteps;
+    int samplePhase;
 };
 
 BW_World* bw_world_create(float gravity_x, float gravity_y, float gravity_z) {
     BW_TRY
     BW_World* w = new BW_World();
     w->config     = new btDefaultCollisionConfiguration();
-    w->dispatcher = new btCollisionDispatcher(w->config);
+    w->dispatcher = bw_make_dispatcher(w->config);
     w->broadphase = new btDbvtBroadphase();
     w->solver     = new btSequentialImpulseConstraintSolver();
     w->world      = new BW_KinematicStepWorld(
         w->dispatcher, w->broadphase, w->solver, w->config);
     w->world->setGravity(btVector3(gravity_x, gravity_y, gravity_z));
     w->kinematicFilter = nullptr;
+    w->stepSerial = 0;
+    w->simulatedSubsteps = 0;
+    w->requestedSubsteps = 0;
+    w->samplePhase = 0;
     g_alloc_worlds.fetch_add(1, std::memory_order_relaxed);
     return w;
     BW_CATCH_NULL
+}
+
+bool bw_world_get_solver_settings(BW_World* w, BW_SolverSettings* output) {
+    if (!w || !output) return false;
+    const btContactSolverInfo& info = w->world->getSolverInfo();
+    output->iterations = info.m_numIterations;
+    output->contact_erp = (float)info.m_erp2;
+    output->split_impulse = info.m_splitImpulse;
+    output->split_impulse_penetration_threshold =
+        (float)info.m_splitImpulsePenetrationThreshold;
+    return true;
+}
+
+bool bw_world_set_solver_settings(BW_World* w, const BW_SolverSettings* settings) {
+    if (!w || !settings || settings->iterations < 1 || settings->iterations > 256 ||
+        !std::isfinite(settings->contact_erp) || settings->contact_erp < 0.0f ||
+        settings->contact_erp > 1.0f ||
+        !std::isfinite(settings->split_impulse_penetration_threshold) ||
+        settings->split_impulse_penetration_threshold > 0.0f) {
+        return false;
+    }
+
+    btContactSolverInfo& info = w->world->getSolverInfo();
+    info.m_numIterations = settings->iterations;
+    info.m_erp2 = settings->contact_erp;
+    info.m_splitImpulse = settings->split_impulse;
+    info.m_splitImpulsePenetrationThreshold =
+        settings->split_impulse_penetration_threshold;
+    return true;
 }
 
 void bw_world_destroy(BW_World* w) {
@@ -326,11 +191,57 @@ void bw_world_destroy(BW_World* w) {
 
 void bw_world_step(BW_World* w, float dt, int max_substeps, float fixed_dt) {
     if (!w) return;
-    w->world->stepSimulation(dt, max_substeps, fixed_dt);
+    w->world->resetParallelStats();
+    w->requestedSubsteps = w->world->stepSimulation(dt, max_substeps, fixed_dt);
+    w->simulatedSubsteps = max_substeps > 0
+        ? std::min(w->requestedSubsteps, max_substeps)
+        : (max_substeps == 0 ? w->requestedSubsteps : 0);
+    ++w->stepSerial;
+    w->samplePhase = 2;
+}
+
+bool bw_parallel_available(void) { return bw_mt_available(); }
+
+int bw_world_step_parallel(BW_World* w, float dt, int max_substeps, float fixed_dt,
+                          int thread_budget, bool parallel) {
+    if (!w) return 1;
+    if (!parallel || thread_budget < 2 || !w->world->worthwhile() || !bw_mt_available()) {
+        bw_world_step(w, dt, max_substeps, fixed_dt);
+        return 1;
+    }
+    int used = 1;
+    bool succeeded = bw_mt_run(thread_budget, [&] {
+        if (!w->world->prepareParallel()) {
+            bw_world_step(w, dt, max_substeps, fixed_dt);
+            return;
+        }
+        w->world->setParallel(true);
+        struct RestoreMode {
+            BW_ParallelWorld* world;
+            ~RestoreMode() { world->setParallel(false); }
+        } restore{w->world};
+        bw_world_step(w, dt, max_substeps, fixed_dt);
+        w->world->finishParallelStats();
+        used = w->world->parallelStats().thread_width;
+    });
+    // -1 是执行中失败，调用方必须上报异常，禁止再推进一次物理。
+    return succeeded ? used : -1;
+}
+
+void bw_world_get_parallel_stats(BW_World* w, BW_ParallelStats* output) {
+    if (w && output) *output = w->world->parallelStats();
 }
 
 float bw_world_get_render_time_offset(BW_World* w) {
     return w ? (float)w->world->renderTimeOffset() : 0.0f;
+}
+
+void bw_world_get_step_info(BW_World* w, BW_ContactSampleInfo* info) {
+    if (!w || !info) return;
+    info->step_serial = w->stepSerial;
+    info->substeps = w->simulatedSubsteps;
+    info->requested_substeps = w->requestedSubsteps;
+    info->phase = w->samplePhase;
 }
 
 void bw_world_sync_render_states(BW_World* w) {
@@ -341,6 +252,7 @@ void bw_world_detect_collisions(BW_World* w) {
     if (!w) return;
     // 初始化阶段只需要建立真实接触流形，不能让求解器改写刚体状态。
     w->world->performDiscreteCollisionDetection();
+    w->samplePhase = 1;
 }
 
 void bw_world_set_gravity(BW_World* w, float x, float y, float z) {
@@ -439,6 +351,59 @@ int bw_world_copy_contact_manifolds(
             item.normal_on_b[axis] = normal[axis];
         }
         output[written++] = item;
+    }
+    return written;
+}
+
+int bw_world_copy_contact_points(
+    BW_World* w,
+    BW_RigidBody* const* target_bodies, int target_count,
+    BW_ContactPoint* output, int capacity,
+    int* total_hits, BW_ContactSampleInfo* sample_info)
+{
+    if (!w || !w->dispatcher || !total_hits || !sample_info ||
+        target_count < 0 || target_count > BW_MAX_CONTACT_QUERY_TARGETS ||
+        (target_count > 0 && !target_bodies) || capacity < 0 ||
+        (capacity > 0 && !output)) return -1;
+
+    *total_hits = 0;
+    sample_info->step_serial = w->stepSerial;
+    sample_info->substeps = w->simulatedSubsteps;
+    sample_info->requested_substeps = w->requestedSubsteps;
+    sample_info->phase = w->samplePhase;
+    const int write_limit = std::min(capacity, BW_MAX_CONTACT_QUERY_CAPACITY);
+    int written = 0;
+    for (int i = 0; i < w->dispatcher->getNumManifolds(); ++i) {
+        btPersistentManifold* manifold = w->dispatcher->getManifoldByIndexInternal(i);
+        auto* body_a = (BW_RigidBody*)manifold->getBody0();
+        auto* body_b = (BW_RigidBody*)manifold->getBody1();
+        bool target_match = target_count == 0;
+        for (int k = 0; k < target_count && !target_match; ++k) {
+            target_match = target_bodies[k] == body_a || target_bodies[k] == body_b;
+        }
+        if (!target_match) continue;
+
+        for (int j = 0; j < manifold->getNumContacts(); ++j) {
+            const btManifoldPoint& point = manifold->getContactPoint(j);
+            if (point.getDistance() >= 0.0f) continue;
+            if (*total_hits < INT_MAX) ++*total_hits;
+            if (written >= write_limit) continue;
+
+            BW_ContactPoint item{};
+            item.body_a = body_a;
+            item.body_b = body_b;
+            const btVector3& point_a = point.getPositionWorldOnA();
+            const btVector3& point_b = point.getPositionWorldOnB();
+            const btVector3& normal = point.m_normalWorldOnB;
+            for (int axis = 0; axis < 3; ++axis) {
+                item.point_a[axis] = point_a[axis];
+                item.point_b[axis] = point_b[axis];
+                item.normal_on_b[axis] = normal[axis];
+            }
+            item.distance = point.getDistance();
+            item.applied_normal_impulse = point.getAppliedImpulse();
+            output[written++] = item;
+        }
     }
     return written;
 }

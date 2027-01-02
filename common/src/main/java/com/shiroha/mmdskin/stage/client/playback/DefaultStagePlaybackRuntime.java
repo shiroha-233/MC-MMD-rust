@@ -157,6 +157,10 @@ public final class DefaultStagePlaybackRuntime implements StagePlaybackRuntimePo
             LOGGER.warn("[舞台模式] 相机控制器启动失败，已释放动画句柄");
             return HostStartResult.failed();
         }
+        cameraController.setLocalPropAssignment(localModelBinding.propAssignment(),
+                motionFiles.stream().map(info -> java.nio.file.Path.of(info.path)).toList());
+        sessionDescriptor.setPropAssignment(localModelBinding.propAssignment());
+        sessionDescriptor.setEndFrame(cameraController.getMaxFrame());
         StageDescriptor remoteDescriptor = buildRemoteStageDescriptor(sessionDescriptor, null);
         return HostStartResult.success(sessionDescriptor, remoteDescriptor);
     }
@@ -184,15 +188,17 @@ public final class DefaultStagePlaybackRuntime implements StagePlaybackRuntimePo
         long cameraAnim = 0;
 
         try {
+            List<java.nio.file.Path> actorMotions = new ArrayList<>();
             for (String motionFile : effectiveDescriptor.getMotionFiles()) {
-                String filePath = new File(motionStageDir, motionFile).getAbsolutePath();
-                long tempAnim = animationPort.loadAnimation(0, filePath);
+                var path = motionStageDir.toPath().resolve(motionFile).toAbsolutePath();
+                long tempAnim = animationPort.loadAnimation(0, path.toString());
                 if (tempAnim == 0) {
                     continue;
                 }
 
                 boolean hasMotion = animationPort.hasBoneData(tempAnim) || animationPort.hasMorphData(tempAnim);
                 if (hasMotion) {
+                    actorMotions.add(path);
                     if (mergedAnim == 0) {
                         mergedAnim = tempAnim;
                     } else {
@@ -239,12 +245,14 @@ public final class DefaultStagePlaybackRuntime implements StagePlaybackRuntimePo
                     cameraController.setWatchCamera(cameraAnim, effectiveHeight);
                 }
                 cameraController.setWatchMotion(mergedAnim, localModelBinding.modelHandle(), localModelBinding.modelName());
+                cameraController.setHostEndFrame(effectiveDescriptor.getEndFrame());
+                cameraController.setLocalPropAssignment(localModelBinding.propAssignment(), actorMotions);
                 if (audioPath != null && !audioPath.isEmpty()) {
                     cameraController.loadWatchAudio(audioPath);
                 }
                 return GuestStartResult.success(
                         effectiveDescriptor,
-                        buildRemoteStageDescriptor(effectiveDescriptor, motionPackName)
+                        buildRemoteStageDescriptor(effectiveDescriptor, motionPackName, localModelBinding.propAssignment())
                 );
             }
 
@@ -262,9 +270,11 @@ public final class DefaultStagePlaybackRuntime implements StagePlaybackRuntimePo
                 LOGGER.warn("[多人舞台] 启动播放失败");
                 return GuestStartResult.failed();
             }
+            cameraController.setHostEndFrame(effectiveDescriptor.getEndFrame());
+            cameraController.setLocalPropAssignment(localModelBinding.propAssignment(), actorMotions);
             return GuestStartResult.success(
                     effectiveDescriptor,
-                    buildRemoteStageDescriptor(effectiveDescriptor, motionPackName)
+                    buildRemoteStageDescriptor(effectiveDescriptor, motionPackName, localModelBinding.propAssignment())
             );
         } catch (Exception e) {
             LOGGER.error("[多人舞台] 启动来宾播放失败", e);
@@ -308,12 +318,20 @@ public final class DefaultStagePlaybackRuntime implements StagePlaybackRuntimePo
         if (motionPackName == null || motionPackName.equals(hostStageDir.getName())) {
             return hostStageDir;
         }
+        if (!StageDescriptor.isSafeName(motionPackName)) return null;
         File motionStageDir = new File(PathConstants.getStageAnimDir(), motionPackName);
         if (!motionStageDir.exists() || !motionStageDir.isDirectory()) {
             LOGGER.warn("[多人舞台] 本地缺少自选动作包: {}", motionPackName);
             return null;
         }
         return motionStageDir;
+    }
+
+    private StageDescriptor buildRemoteStageDescriptor(StageDescriptor descriptor, String motionPackName,
+            com.shiroha.mmdskin.stage.domain.model.StagePropAssignment assignment) {
+        StageDescriptor result=buildRemoteStageDescriptor(descriptor,motionPackName);
+        if (result!=null) result.setPropAssignment(assignment);
+        return result;
     }
 
     private StageDescriptor buildRemoteStageDescriptor(StageDescriptor descriptor, String motionPackName) {

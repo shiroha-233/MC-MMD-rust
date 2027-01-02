@@ -158,7 +158,7 @@ pub(crate) fn build_skeleton(
 /// - 右足ＩＫ: IK 链 = [右ひざ(角度限制), 右足] → 目标 = 右足首
 /// - 左つま先ＩＫ: IK 链 = [左足首] → 目标 = 左つま先
 /// - 右つま先ＩＫ: IK 链 = [右足首] → 目標 = 右つま先
-fn inject_ik_bones(bone_set: &mut BoneSet) {
+pub(crate) fn inject_ik_bones(bone_set: &mut BoneSet) {
     let ik_defs = [
         ("左足ＩＫ", "左足首", &["左ひざ", "左足"][..], "全ての親"),
         ("右足ＩＫ", "右足首", &["右ひざ", "右足"][..], "全ての親"),
@@ -244,7 +244,7 @@ fn inject_ik_bones(bone_set: &mut BoneSet) {
     }
 }
 
-fn inject_virtual_bones(bone_set: &mut BoneSet, hips_pos: Vec3) {
+pub(crate) fn inject_virtual_bones(bone_set: &mut BoneSet, hips_pos: Vec3) {
     let mut master = BoneLink::new("全ての親".to_string());
     master.initial_position = Vec3::ZERO;
     master.parent_index = -1;
@@ -296,7 +296,7 @@ fn find_hips_world_pos(
 
 const ARM_REST_ANGLE_DEG: f32 = 35.0;
 
-fn apply_arm_rest_rotations(bone_set: &mut BoneSet) {
+pub(crate) fn apply_arm_rest_rotations(bone_set: &mut BoneSet) {
     apply_single_arm_rest(bone_set, "左腕", "左ひじ", true);
     apply_single_arm_rest(bone_set, "右腕", "右ひじ", false);
     propagate_parent_rest_rotation(bone_set);

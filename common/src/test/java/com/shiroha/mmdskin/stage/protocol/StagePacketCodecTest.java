@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -67,5 +68,35 @@ class StagePacketCodecTest {
         StagePacket packet = new StagePacket(StagePacketType.FRAME_SYNC);
         String encoded = StagePacketCodec.encode(packet);
         assertTrue(StagePacketCodec.isStagePacket(encoded));
+    }
+    @Test
+    void hostEndFrameSurvivesCopyAndTheNetworkPacket() {
+        StagePacket packet=new StagePacket(StagePacketType.PLAYBACK_START);
+        packet.descriptor=new StageDescriptor("pack",List.of("dance.vmd"),"camera.vmd","audio.wav");
+        packet.descriptor.setEndFrame(900f);
+        assertEquals(900f,packet.descriptor.copy().getEndFrame());
+        StagePacket restored=StagePacketCodec.decode(StagePacketCodec.encode(packet));
+        assertNotNull(restored);
+        assertEquals(900f,restored.descriptor.getEndFrame());
+        restored.descriptor.setEndFrame(Float.POSITIVE_INFINITY);
+        assertFalse(restored.descriptor.isValid());
+    }
+    @Test
+    void propAssignmentSurvivesTheWireAndUnsafeAssetsAreRejected() {
+        StagePacket packet=new StagePacket(StagePacketType.PLAYBACK_START);
+        packet.descriptor=new StageDescriptor("pack",List.of("dance.vmd"),null,null);
+        var prop=new com.shiroha.mmdskin.stage.domain.model.StagePropAssignment("扇子B/fan.pmx","fan.vmd");
+        packet.descriptor.setPropAssignment(prop);
+        StagePacket restored=StagePacketCodec.decode(StagePacketCodec.encode(packet));
+        assertNotNull(restored); assertEquals(prop,restored.descriptor.copy().getPropAssignment());
+        assertTrue(restored.descriptor.isValid());
+        restored.descriptor.setPropAssignment(new com.shiroha.mmdskin.stage.domain.model.StagePropAssignment("../fan.pmx","fan.vmd"));
+        assertFalse(restored.descriptor.isValid());
+        restored.descriptor.setPropAssignment(new com.shiroha.mmdskin.stage.domain.model.StagePropAssignment("fan.pmx","../bad.vmd"));
+        assertFalse(restored.descriptor.isValid());
+        restored.descriptor.setPropAssignment(new com.shiroha.mmdskin.stage.domain.model.StagePropAssignment("扇子?/fan.pmx","fan.vmd"));
+        assertFalse(restored.descriptor.isValid());
+        restored.descriptor.setPropAssignment(new com.shiroha.mmdskin.stage.domain.model.StagePropAssignment("fan.pmx","fan?.vmd"));
+        org.junit.jupiter.api.Assertions.assertFalse(restored.descriptor.isValid());
     }
 }

@@ -2,6 +2,7 @@ package com.shiroha.mmdskin.fabric.register;
 
 import com.shiroha.mmdskin.fabric.stage.FabricStageSessionRegistry;
 import com.shiroha.mmdskin.player.sync.ServerModelRegistry;
+import com.shiroha.mmdskin.player.sync.VpdActionLimits;
 import com.shiroha.mmdskin.ui.network.NetworkOpCode;
 
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
@@ -21,6 +22,7 @@ import java.util.UUID;
  */
 public class MmdSkinRegisterCommon {
     private static final Logger logger = LogManager.getLogger();
+    private static final VpdActionLimits VPD_LIMITS = new VpdActionLimits();
 
     public static ResourceLocation SKIN_C2S = new ResourceLocation("3d-skin", "network_c2s");
     public static ResourceLocation SKIN_S2C = new ResourceLocation("3d-skin", "network_s2c");
@@ -50,6 +52,10 @@ public class MmdSkinRegisterCommon {
                 strData = buf.readUtf();
             } else {
                 intArg = buf.readInt();
+            }
+
+            if (opCode == NetworkOpCode.CUSTOM_ANIM && !VPD_LIMITS.allow(realUUID, strData != null ? strData : "")) {
+                return;
             }
 
             if (opCode == NetworkOpCode.MODEL_SELECT && strData != null) {

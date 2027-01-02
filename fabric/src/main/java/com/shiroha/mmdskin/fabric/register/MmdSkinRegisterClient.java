@@ -78,12 +78,20 @@ public class MmdSkinRegisterClient {
         File[] modelDirs = new File(MCinstance.gameDirectory, "3d-skin").listFiles();
         if (modelDirs != null) {
             for (File i : modelDirs) {
-                if (!i.getName().startsWith("EntityPlayer") && !i.getName().equals("DefaultAnim") && !i.getName().equals("Shader")) {
-                    String mcEntityName = i.getName().replace('.', ':');
+                String name = i.getName();
+                if (!name.startsWith("EntityPlayer") &&
+                        !name.equals("DefaultAnim") &&
+                        !name.equals("CustomAnim") &&
+                        !name.equals("StageAnim") &&
+                        !name.equals("SceneModel") &&
+                        !name.equals("DefaultMorph") &&
+                        !name.equals("CustomMorph") &&
+                        !name.equals("Shader")) {
+                    String mcEntityName = name.replace('.', ':');
                     if (EntityType.byString(mcEntityName).isPresent()) {
                         EntityRendererRegistry.register(EntityType.byString(mcEntityName).get(), new EntityRenderFactory<>(mcEntityName));
                     } else {
-                        logger.warn(mcEntityName + " 实体不存在，跳过渲染注册");
+                        logger.warn("{} 实体不存在，跳过渲染注册", mcEntityName);
                     }
                 }
             }

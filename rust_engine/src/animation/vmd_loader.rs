@@ -19,6 +19,7 @@ use super::keyframe::{
 };
 use super::motion::Motion;
 use super::motion_track::{BoneFrameTransform, CameraFrameTransform};
+use super::prop_binding::PropBindingState;
 
 /// VMD 文件头
 const VMD_HEADER_V1: &[u8] = b"Vocaloid Motion Data file";
@@ -412,6 +413,35 @@ pub struct VmdAnimation {
 }
 
 impl VmdAnimation {
+    pub fn camera_end_frame(&self) -> Option<u32> {
+        if self.motion.camera_track.is_empty() {
+            None
+        } else {
+            Some(self.motion.camera_track.max_frame_index())
+        }
+    }
+
+    pub fn motion_end_frame(&self) -> Option<u32> {
+        use crate::animation::motion_track::MotionTrack;
+        self.motion
+            .bone_tracks
+            .values()
+            .map(|track| track.max_frame_index())
+            .chain(
+                self.motion
+                    .morph_tracks
+                    .values()
+                    .map(|track| track.max_frame_index()),
+            )
+            .chain(
+                self.motion
+                    .ik_tracks
+                    .values()
+                    .map(|track| track.max_frame_index()),
+            )
+            .max()
+    }
+
     /// 从 VmdFile 创建
     pub fn from_vmd_file(vmd: VmdFile) -> Self {
         Self { motion: vmd.motion }
@@ -521,6 +551,23 @@ impl VmdAnimation {
         bone_manager: &mut BoneManager,
         morph_manager: &mut MorphManager,
     ) {
+        self.evaluate_with_binding(
+            frame,
+            weight,
+            bone_manager,
+            morph_manager,
+            &PropBindingState::default(),
+        );
+    }
+
+    pub fn evaluate_with_binding(
+        &self,
+        frame: f32,
+        weight: f32,
+        bone_manager: &mut BoneManager,
+        morph_manager: &mut MorphManager,
+        bindings: &PropBindingState,
+    ) {
         let frame = frame.max(0.0);
         let frame_index = frame.floor() as u32;
         let amount = frame.fract();
@@ -535,9 +582,14 @@ impl VmdAnimation {
                     .flatten()
             });
             if let Some(bone_idx) = bone_idx {
-                let raw = self
-                    .motion
-                    .find_bone_transform(bone_name, frame_index, amount);
+                let raw = match bindings.window(bone_idx) {
+                    Some(window) if window.is_active() => self
+                        .motion
+                        .find_bone_transform_windowed(bone_name, frame, window),
+                    _ => self
+                        .motion
+                        .find_bone_transform(bone_name, frame_index, amount),
+                };
                 // VMD 数据经过左手→右手转换，VRM 需要额外做 Y 轴 180° 镜像
                 let translation = bone_manager.convert_vmd_translation(raw.translation);
                 let orientation = bone_manager.convert_vmd_rotation(raw.orientation);
@@ -601,5 +653,29 @@ impl VmdAnimation {
     /// 获取 Morph 轨道名称列表
     pub fn morph_track_names(&self) -> Vec<String> {
         self.motion.morph_track_names().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod track_duration_tests {
+    use super::*;
+    #[test]
+    fn mixed_vmd_reports_camera_and_motion_end_frames_independently() {
+        let mut motion = Motion::new();
+        motion.insert_camera_keyframe(CameraKeyframe {
+            frame_index: 900,
+            ..Default::default()
+        });
+        motion.insert_bone_keyframe(
+            "Root",
+            BoneKeyframe::with_transform(600, Vec3::ZERO, Quat::IDENTITY),
+        );
+        let animation = VmdAnimation::from_motion(motion);
+        assert_eq!(animation.camera_end_frame(), Some(900));
+        assert_eq!(animation.motion_end_frame(), Some(600));
+        assert_eq!(animation.max_frame(), 900);
+        let empty = VmdAnimation::from_motion(Motion::new());
+        assert_eq!(empty.camera_end_frame(), None);
+        assert_eq!(empty.motion_end_frame(), None);
     }
 }

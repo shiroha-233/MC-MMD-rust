@@ -2,6 +2,7 @@ package com.shiroha.mmdskin.model.runtime;
 
 import com.shiroha.mmdskin.bridge.runtime.NativeModelLoadPort;
 import com.shiroha.mmdskin.bridge.runtime.NativeModelPort;
+import com.shiroha.mmdskin.bridge.runtime.NativeRenderBackendPort;
 import com.shiroha.mmdskin.bridge.runtime.NativeScenePort;
 import com.shiroha.mmdskin.compat.iris.IrisCompat;
 import com.shiroha.mmdskin.model.port.ModelRuntimeAccessPort;
@@ -57,6 +58,11 @@ public final class DefaultModelRuntimeAccessPort implements ModelRuntimeAccessPo
     }
 
     @Override
+    public long loadGltfModel(String modelFilePath, String modelDir, long layerCount) {
+        return nativeModelLoadPort.loadGltfModel(modelFilePath, modelDir, layerCount);
+    }
+
+    @Override
     public int getMaterialCount(long modelHandle) {
         return nativeModelPort.getMaterialCount(modelHandle);
     }
@@ -67,6 +73,16 @@ public final class DefaultModelRuntimeAccessPort implements ModelRuntimeAccessPo
     }
 
     @Override
+    public String getMaterialSphereTexturePath(long modelHandle, int materialIndex) {
+        return nativeModelLoadPort.getMaterialSphereTexturePath(modelHandle, materialIndex);
+    }
+
+    @Override
+    public int getMaterialSphereTextureMode(long modelHandle, int materialIndex) {
+        return nativeModelLoadPort.getMaterialSphereTextureMode(modelHandle, materialIndex);
+    }
+
+    @Override
     public void setMaterialVisible(long modelHandle, int materialIndex, boolean visible) {
         nativeModelPort.setMaterialVisible(modelHandle, materialIndex, visible);
     }
@@ -74,6 +90,11 @@ public final class DefaultModelRuntimeAccessPort implements ModelRuntimeAccessPo
     @Override
     public void preloadTexture(String texturePath) {
         TextureRepository.preloadTexture(texturePath);
+    }
+
+    @Override
+    public void preloadTexture(String texturePath, String kind, String context) {
+        TextureRepository.preloadTexture(texturePath, kind, context);
     }
 
     @Override
@@ -95,6 +116,22 @@ public final class DefaultModelRuntimeAccessPort implements ModelRuntimeAccessPo
     public void setTailPhysicsOptions(long modelHandle, boolean idleLift, boolean movementBoost) {
         if (nativeModelPort instanceof NativeScenePort scenePort) {
             scenePort.setTailPhysicsOptions(modelHandle, idleLift, movementBoost);
+        }
+    }
+
+    @Override
+    public void configurePropPose(long modelHandle) {
+        if (nativeModelPort instanceof NativeScenePort scenePort) {
+            scenePort.setAutoBlinkEnabled(modelHandle,false);
+            scenePort.setEyeTrackingEnabled(modelHandle,false);
+        }
+    }
+
+    @Override
+    public void configureVfxPropPose(long modelHandle) {
+        configurePropPose(modelHandle);
+        if (nativeModelPort instanceof NativeRenderBackendPort backendPort) {
+            backendPort.setPhysicsEnabled(modelHandle, false);
         }
     }
 }

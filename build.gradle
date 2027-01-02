@@ -98,3 +98,22 @@ subprojects {
 	}
 	
 }
+
+// 将完整许可随 Fabric / Forge 发布物一并打包。
+subprojects {
+	if (project.name != 'common') {
+		tasks.withType(ProcessResources).configureEach {
+			from(rootProject.projectDir) {
+				include 'LICENSE', 'LICENSE-*', 'NOTICE', 'THIRD_PARTY_LICENSES.md'
+				into 'META-INF/licenses/mmdskin'
+			}
+		}
+	}
+}
+
+// 用户确认记录只属于本地账号，任何开发包或发布包都不得携带。
+subprojects {
+	tasks.withType(Jar).configureEach {
+		exclude 'usage_notice.json', '**/usage_notice.json'
+	}
+}

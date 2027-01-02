@@ -2,6 +2,8 @@ package com.shiroha.mmdskin.texture.runtime;
 
 import com.shiroha.mmdskin.bridge.runtime.NativeTexturePort;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -37,8 +39,18 @@ public class TextureRepository {
     }
 
     public static void preloadTexture(String filename) {
+        preloadTexture(filename, "unknown", "preload");
+    }
+
+    public static void preloadTexture(String filename, String kind, String context) {
         Map<String, TextureSlot> localSlots = textureSlots;
         if (localSlots == null) return;
+        try {
+            // 缺失文件留给运行时 fallback 处理，避免预解码和实例创建重复读盘。
+            if (!Files.isRegularFile(Path.of(filename))) return;
+        } catch (RuntimeException ignored) {
+            return;
+        }
 
         while (true) {
             TextureSlot slot = localSlots.computeIfAbsent(filename, ignored -> new TextureSlot());
@@ -51,7 +63,7 @@ public class TextureRepository {
                 } else if (slot.texture != null || slot.predecoded != null) {
                     return;
                 } else {
-                    slot.predecoded = TextureGpuLoader.decode(filename, texturePort);
+                    slot.predecoded = TextureGpuLoader.decode(filename, texturePort, kind, context);
                     if (slot.predecoded != null) {
                         slot.retired = false;
                         return;
@@ -81,6 +93,18 @@ public class TextureRepository {
     }
 
     public static Texture GetTexture(String filename) {
+        return GetTexture(filename, "unknown", "runtime");
+    }
+
+    public static Texture GetTexture(String filename, String kind, String context) {
+        return getTexture(filename, kind, context, 0);
+    }
+
+    public static Texture getEffectTexture(String filename, String context, int pixelLimit) {
+        return pixelLimit > 0 ? getTexture(filename, "fx-material", context, pixelLimit) : null;
+    }
+
+    private static Texture getTexture(String filename, String kind, String context, int pixelLimit) {
         Map<String, TextureSlot> localSlots = textureSlots;
         if (localSlots == null) return null;
 
@@ -93,6 +117,7 @@ public class TextureRepository {
                     removeRetired = true;
                     retry = true;
                 } else if (slot.texture != null) {
+                    if (pixelLimit != 0 && !TextureGpuLoader.fitsEffectBudget(slot.texture.width, slot.texture.height, pixelLimit)) return null;
                     if (slot.pending) {
                         budgetManager.activatePendingTexture(slot, slot.texture, activeTextureCount);
                     }
@@ -101,6 +126,7 @@ public class TextureRepository {
 
                 PredecodedTexture predecoded = slot.predecoded;
                 if (predecoded != null) {
+                    if (pixelLimit != 0 && !TextureGpuLoader.fitsEffectBudget(predecoded.width, predecoded.height, pixelLimit)) return null;
                     slot.predecoded = null;
                     Texture uploaded = TextureGpuLoader.uploadPredecoded(predecoded);
                     slot.texture = uploaded;
@@ -109,7 +135,7 @@ public class TextureRepository {
                     return uploaded;
                 }
 
-                Texture loaded = TextureGpuLoader.loadToGpu(filename, texturePort);
+                Texture loaded = TextureGpuLoader.loadToGpu(filename, texturePort, kind, context, pixelLimit);
                 if (loaded != null) {
                     slot.texture = loaded;
                     slot.retired = false;
@@ -251,7 +277,10 @@ public class TextureRepository {
 
     public static class Texture {
         public int tex;
+        public int width, height;
         public boolean hasAlpha;
+        public boolean hasTranslucentPixels;
+        public TextureAlphaCoverage alphaCoverage;
         public long vramSize;
         final AtomicInteger refCount = new AtomicInteger(0);
         volatile long lastReleaseTime;

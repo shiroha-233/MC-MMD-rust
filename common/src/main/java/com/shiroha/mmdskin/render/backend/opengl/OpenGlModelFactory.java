@@ -60,6 +60,7 @@ final class OpenGlModelFactory {
         int colorBufferObject = 0;
         int normalBufferObject = 0;
         int uv0BufferObject = 0;
+        int edgeScaleBufferObject = 0;
         int uv1BufferObject = 0;
         int uv2BufferObject = 0;
         ModelMaterial lightMapMaterial = null;
@@ -72,6 +73,9 @@ final class OpenGlModelFactory {
         ByteBuffer matMorphResultsByteBuf = null;
         ByteBuffer firstPersonIndexBuffer = null;
         ByteBuffer firstPersonMatrixBuffer = null;
+        int[] lodIndexBuffers = null;
+        ByteBuffer[] lodIndexCpuBuffers = null;
+        ByteBuffer outlineSubMeshDataBuf = null;
 
         try {
             vertexArrayObject = GL46C.glGenVertexArrays();
@@ -80,16 +84,17 @@ final class OpenGlModelFactory {
             colorBufferObject = GL46C.glGenBuffers();
             normalBufferObject = GL46C.glGenBuffers();
             uv0BufferObject = GL46C.glGenBuffers();
+            edgeScaleBufferObject = GL46C.glGenBuffers();
             uv1BufferObject = GL46C.glGenBuffers();
             uv2BufferObject = GL46C.glGenBuffers();
 
             int vertexCount = (int) nativeBackend.getVertexCount(model);
             ByteBuffer posBuffer = MemoryUtil.memAlloc(vertexCount * 12);
-            ByteBuffer colorBuffer = MemoryUtil.memAlloc(vertexCount * 16);
+            ByteBuffer colorBuffer = MemoryUtil.memAlloc(16);
             ByteBuffer norBuffer = MemoryUtil.memAlloc(vertexCount * 12);
             ByteBuffer uv0Buffer = MemoryUtil.memAlloc(vertexCount * 8);
-            ByteBuffer uv1Buffer = MemoryUtil.memAlloc(vertexCount * 8 + 8);
-            ByteBuffer uv2Buffer = MemoryUtil.memAlloc(vertexCount * 8);
+            ByteBuffer uv1Buffer = MemoryUtil.memAlloc(16);
+            ByteBuffer uv2Buffer = MemoryUtil.memAlloc(8);
             colorBuffer.order(ByteOrder.LITTLE_ENDIAN);
             uv1Buffer.order(ByteOrder.LITTLE_ENDIAN);
             uv2Buffer.order(ByteOrder.LITTLE_ENDIAN);
@@ -104,7 +109,38 @@ final class OpenGlModelFactory {
             indexBuffer.position(0);
             GL46C.glBindBuffer(GL46C.GL_ELEMENT_ARRAY_BUFFER, indexBufferObject);
             GL46C.glBufferData(GL46C.GL_ELEMENT_ARRAY_BUFFER, indexBuffer, GL46C.GL_STATIC_DRAW);
-            MemoryUtil.memFree(indexBuffer);
+            ByteBuffer lod0CpuIndices = indexBuffer;
+            lod0CpuIndices.position(0);
+
+            int lodCount = Math.max(1, nativeBackend.getLodLevelCount(model));
+            lodIndexBuffers = new int[lodCount];
+            lodIndexCpuBuffers = new ByteBuffer[lodCount];
+            lodIndexBuffers[0] = indexBufferObject;
+            lodIndexCpuBuffers[0] = lod0CpuIndices;
+            int validLodCount = 1;
+            for (int lvl = 1; lvl < lodCount; lvl++) {
+                int lodIdxCnt = nativeBackend.getLodIndexCount(model, lvl);
+                if (lodIdxCnt <= 0 || indexElementSize != 4) {
+                    break;
+                }
+                ByteBuffer lodBuf = MemoryUtil.memAlloc(lodIdxCnt * 4).order(ByteOrder.nativeOrder());
+                int copied = nativeBackend.copyLodIndicesToBuffer(model, lvl, lodBuf);
+                if (copied != lodIdxCnt) {
+                    MemoryUtil.memFree(lodBuf);
+                    break;
+                }
+                lodBuf.position(0);
+                lodBuf.limit(lodIdxCnt * 4);
+                int lodEbo = GL46C.glGenBuffers();
+                GL46C.glBindBuffer(GL46C.GL_ELEMENT_ARRAY_BUFFER, lodEbo);
+                GL46C.glBufferData(GL46C.GL_ELEMENT_ARRAY_BUFFER, lodBuf, GL46C.GL_STATIC_DRAW);
+                lodBuf.position(0);
+                lodIndexBuffers[validLodCount] = lodEbo;
+                lodIndexCpuBuffers[validLodCount] = lodBuf;
+                validLodCount++;
+            }
+            lodIndexBuffers = java.util.Arrays.copyOf(lodIndexBuffers, validLodCount);
+            lodIndexCpuBuffers = java.util.Arrays.copyOf(lodIndexCpuBuffers, validLodCount);
 
             long firstPersonIndexCount = nativeBackend.getFirstPersonIndexCount(model);
             if (firstPersonIndexCount > 0) {
@@ -133,7 +169,8 @@ final class OpenGlModelFactory {
 
             lightMapMaterial = new ModelMaterial();
             String lightMapPath = modelDir + "/lightMap.png";
-            TextureRepository.Texture mgrTex = TextureRepository.GetTexture(lightMapPath);
+            TextureRepository.Texture mgrTex = TextureRepository.GetTexture(lightMapPath, "light-map",
+                    "render modelHandle=" + model);
             if (mgrTex != null) {
                 lightMapMaterial.tex = mgrTex.tex;
                 lightMapMaterial.hasAlpha = mgrTex.hasAlpha;
@@ -160,18 +197,13 @@ final class OpenGlModelFactory {
                 lightMapMaterial.hasAlpha = true;
             }
 
-            for (int i = 0; i < vertexCount; i++) {
-                colorBuffer.putFloat(1.0f);
-                colorBuffer.putFloat(1.0f);
-                colorBuffer.putFloat(1.0f);
-                colorBuffer.putFloat(1.0f);
-            }
+            colorBuffer.putFloat(1.0f);
+            colorBuffer.putFloat(1.0f);
+            colorBuffer.putFloat(1.0f);
+            colorBuffer.putFloat(1.0f);
             colorBuffer.flip();
 
-            for (int i = 0; i < vertexCount; i++) {
-                uv1Buffer.putInt(15);
-                uv1Buffer.putInt(15);
-            }
+            uv1Buffer.putInt(15).putInt(15);
             // 尾部单独存 Iris 中性覆盖坐标，保留原 UV1 数据。
             uv1Buffer.putInt(0).putInt(10);
             uv1Buffer.flip();
@@ -186,12 +218,20 @@ final class OpenGlModelFactory {
             nativeBackend.copyNativeDataToBuffer(uv0Buffer, uv0Data, uv0Size);
             GL46C.glBindBuffer(GL46C.GL_ARRAY_BUFFER, uv0BufferObject);
             GL46C.glBufferData(GL46C.GL_ARRAY_BUFFER, uv0Buffer, GL46C.GL_DYNAMIC_DRAW);
+            ByteBuffer edgeScaleBuffer = com.shiroha.mmdskin.render.outline.EdgeScaleBufferHelper.loadDirect(
+                    nativeBackend, model, vertexCount);
+            try {
+                GL46C.glBindBuffer(GL46C.GL_ARRAY_BUFFER, edgeScaleBufferObject);
+                GL46C.glBufferData(GL46C.GL_ARRAY_BUFFER, edgeScaleBuffer, GL46C.GL_STATIC_DRAW);
+            } finally {
+                MemoryUtil.memFree(edgeScaleBuffer);
+            }
             GL46C.glBindBuffer(GL46C.GL_ARRAY_BUFFER, uv1BufferObject);
             GL46C.glBufferData(GL46C.GL_ARRAY_BUFFER, uv1Buffer, GL46C.GL_STATIC_DRAW);
             GL46C.glBindBuffer(GL46C.GL_ARRAY_BUFFER, colorBufferObject);
             GL46C.glBufferData(GL46C.GL_ARRAY_BUFFER, colorBuffer, GL46C.GL_STATIC_DRAW);
             GL46C.glBindBuffer(GL46C.GL_ARRAY_BUFFER, uv2BufferObject);
-            GL46C.glBufferData(GL46C.GL_ARRAY_BUFFER, vertexCount * 8, GL46C.GL_DYNAMIC_DRAW);
+            GL46C.glBufferData(GL46C.GL_ARRAY_BUFFER, 8, GL46C.GL_DYNAMIC_DRAW);
             GL46C.glBindBuffer(GL46C.GL_ARRAY_BUFFER, 0);
 
             OpenGlModelInstance result = new OpenGlModelInstance();
@@ -204,6 +244,10 @@ final class OpenGlModelFactory {
             result.uv1Buffer = uv1Buffer;
             result.uv2Buffer = uv2Buffer;
             result.indexBufferObject = indexBufferObject;
+            result.lodLevelCount = validLodCount;
+            result.lodIndexBuffers = lodIndexBuffers;
+            result.lodIndexCpuBuffers = lodIndexCpuBuffers;
+            result.originalTriangleCount = indexCount / 3;
             result.firstPersonIndexBufferObject = firstPersonIndexBufferObject;
             result.firstPersonIndexBuffer = firstPersonIndexBuffer;
             result.firstPersonMatrixBuffer = firstPersonMatrixBuffer;
@@ -213,6 +257,7 @@ final class OpenGlModelFactory {
             result.vertexBufferObject = positionBufferObject;
             result.colorBufferObject = colorBufferObject;
             result.texcoordBufferObject = uv0BufferObject;
+            result.edgeScaleBufferObject = edgeScaleBufferObject;
             result.uv1BufferObject = uv1BufferObject;
             result.uv2BufferObject = uv2BufferObject;
             result.normalBufferObject = normalBufferObject;
@@ -243,6 +288,9 @@ final class OpenGlModelFactory {
             result.subMeshCount = nativeBackend.getSubMeshCount(model);
             result.subMeshDataBuf = MemoryUtil.memAlloc(result.subMeshCount * 20);
             result.subMeshDataBuf.order(ByteOrder.LITTLE_ENDIAN);
+            outlineSubMeshDataBuf = MemoryUtil.memAlloc(result.subMeshCount * 20);
+            outlineSubMeshDataBuf.order(ByteOrder.LITTLE_ENDIAN);
+            result.outlineSubMeshDataBuf = outlineSubMeshDataBuf;
 
             nativeBackend.setAutoBlinkEnabled(model, true);
             return result;
@@ -251,11 +299,23 @@ final class OpenGlModelFactory {
 
             if (vertexArrayObject > 0) GL46C.glDeleteVertexArrays(vertexArrayObject);
             if (indexBufferObject > 0) GL46C.glDeleteBuffers(indexBufferObject);
+            if (lodIndexBuffers != null) {
+                for (int i = 1; i < lodIndexBuffers.length; i++) {
+                    if (lodIndexBuffers[i] > 0) GL46C.glDeleteBuffers(lodIndexBuffers[i]);
+                }
+            }
+            if (lodIndexCpuBuffers != null) {
+                for (ByteBuffer buf : lodIndexCpuBuffers) {
+                    if (buf != null) MemoryUtil.memFree(buf);
+                }
+            }
+            if (outlineSubMeshDataBuf != null) MemoryUtil.memFree(outlineSubMeshDataBuf);
             if (firstPersonIndexBufferObject > 0) GL46C.glDeleteBuffers(firstPersonIndexBufferObject);
             if (positionBufferObject > 0) GL46C.glDeleteBuffers(positionBufferObject);
             if (colorBufferObject > 0) GL46C.glDeleteBuffers(colorBufferObject);
             if (normalBufferObject > 0) GL46C.glDeleteBuffers(normalBufferObject);
             if (uv0BufferObject > 0) GL46C.glDeleteBuffers(uv0BufferObject);
+            if (edgeScaleBufferObject > 0) GL46C.glDeleteBuffers(edgeScaleBufferObject);
             if (uv1BufferObject > 0) GL46C.glDeleteBuffers(uv1BufferObject);
             if (uv2BufferObject > 0) GL46C.glDeleteBuffers(uv2BufferObject);
             if (lightMapMaterial != null && lightMapMaterial.ownsTexture && lightMapMaterial.tex > 0) {

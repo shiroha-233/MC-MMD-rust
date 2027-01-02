@@ -15,13 +15,25 @@ public interface ModelRuntimeAccessPort {
 
     long loadVrmModel(String modelFilePath, String modelDir, long layerCount);
 
+    default long loadGltfModel(String modelFilePath, String modelDir, long layerCount) {
+        return 0L;
+    }
+
     int getMaterialCount(long modelHandle);
 
     String getMaterialTexturePath(long modelHandle, int materialIndex);
 
+    default String getMaterialSphereTexturePath(long modelHandle, int materialIndex) { return ""; }
+
+    default int getMaterialSphereTextureMode(long modelHandle, int materialIndex) { return 0; }
+
     void setMaterialVisible(long modelHandle, int materialIndex, boolean visible);
 
     void preloadTexture(String texturePath);
+
+    default void preloadTexture(String texturePath, String kind, String context) {
+        preloadTexture(texturePath);
+    }
 
     void clearPreloadedTextures();
 
@@ -30,5 +42,11 @@ public interface ModelRuntimeAccessPort {
     void deleteModel(long modelHandle);
 
     default void setTailPhysicsOptions(long modelHandle, boolean idleLift, boolean movementBoost) {
+    }
+
+    default void configurePropPose(long modelHandle) { }
+
+    default void configureVfxPropPose(long modelHandle) {
+        configurePropPose(modelHandle);
     }
 }

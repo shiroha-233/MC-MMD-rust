@@ -84,4 +84,111 @@ class ModelConfigDataTest {
         assertTrue(missingConfig.tailIdleLiftEnabled);
         assertTrue(missingConfig.tailMovementBoostEnabled);
     }
+
+    @Test
+    void pmxSelectionsAreCopiedNormalizedAndPersisted(@TempDir Path tempDir) {
+        ModelConfigData config = new ModelConfigData();
+        config.mainPmxFile = "普通.pmx";
+        config.heldPmxFile = "手持模型.PMX";
+        config.heldPmxPhysicsEnabled = false;
+        ModelConfigData copied = config.normalizedCopy();
+        assertEquals("普通.pmx", copied.mainPmxFile);
+        assertEquals("手持模型.PMX", copied.heldPmxFile);
+        config.mainPmxFile = "changed.pmx";
+        assertEquals("普通.pmx", copied.mainPmxFile);
+
+        File saved = tempDir.resolve("model-config.json").toFile();
+        copied.save(saved);
+        ModelConfigData loaded = ModelConfigData.load(saved);
+        assertEquals("普通.pmx", loaded.mainPmxFile);
+        assertEquals("手持模型.PMX", loaded.heldPmxFile);
+        assertFalse(loaded.heldPmxPhysicsEnabled);
+        assertTrue(new ModelConfigData().heldPmxPhysicsEnabled);
+        assertEquals(1.0f, loaded.heldPmxScale);
+        assertEquals(0.0f, loaded.heldPmxOffsetX);
+        assertEquals("", new ModelConfigData().heldPmxFile);
+    }
+
+    @Test
+    void propTransformsAreNormalizedAndRoundTrip(@TempDir Path tempDir) {
+        ModelConfigData original = new ModelConfigData();
+        original.heldPmxScale = Float.NaN;
+        original.heldPmxOffsetX = 500.0f;
+        original.heldPmxOffsetY = -3.0f;
+        original.heldPmxRotZ = Float.POSITIVE_INFINITY;
+        ModelConfigData normalized = original.normalizedCopy();
+        assertEquals(1.0f, normalized.heldPmxScale);
+        assertEquals(20.0f, normalized.heldPmxOffsetX);
+        assertEquals(-3.0f, normalized.heldPmxOffsetY);
+        assertEquals(0.0f, normalized.heldPmxRotZ);
+
+        File file = tempDir.resolve("transforms.json").toFile();
+        normalized.save(file);
+        ModelConfigData loaded = ModelConfigData.load(file);
+        assertEquals(20.0f, loaded.heldPmxOffsetX);
+        assertEquals(-3.0f, loaded.heldPmxOffsetY);
+    }
+
+    @Test
+    void pmxSelectionsRejectNonBasenamesAndInvalidExtensions() {
+        assertEquals("", ModelConfigData.normalizePmxFileName("../bad.pmx"));
+        assertEquals("", ModelConfigData.normalizePmxFileName("sub/bad.pmx"));
+        assertEquals("", ModelConfigData.normalizePmxFileName("sub\\\\bad.pmx"));
+        assertEquals("", ModelConfigData.normalizePmxFileName("prop.pmd"));
+        assertEquals("", ModelConfigData.normalizePmxFileName("bad.pmx" + (char) 0));
+        assertEquals("角色.PMX", ModelConfigData.normalizePmxFileName("角色.PMX"));
+    }
+
+    @Test
+    void propBoneAndStageMotionAreCopiedNormalizedAndPersisted(@TempDir Path dir) {
+        ModelConfigData config=new ModelConfigData();
+        config.heldPmxBone="  頭  "; config.heldPmxStageMotion="fan.VMD";
+        ModelConfigData copy=config.normalizedCopy();
+        config.heldPmxBone="changed";
+        assertEquals("頭",copy.heldPmxBone); assertEquals("fan.VMD",copy.heldPmxStageMotion);
+        File file=dir.resolve("props.json").toFile(); copy.save(file);
+        ModelConfigData loaded=ModelConfigData.load(file);
+        assertEquals("頭",loaded.heldPmxBone); assertEquals("fan.VMD",loaded.heldPmxStageMotion);
+        assertEquals("",new ModelConfigData().heldPmxBone); assertEquals("",new ModelConfigData().heldPmxStageMotion);
+        assertEquals("",ModelConfigData.normalizeVmdFileName("../bad.vmd"));
+        assertEquals("",ModelConfigData.normalizeVmdFileName("bad.pmx"));
+        assertEquals("",ModelConfigData.normalizeVmdFileName("C:bad.vmd"));
+        assertEquals("",ModelConfigData.normalizeBoneName("head\n"));
+    }
+
+    @Test
+    void idlePoseStyleDefaultsCopiesNormalizesAndPersists(@TempDir Path dir) {
+        ModelConfigData defaults = ModelConfigData.load(dir.resolve("legacy.json").toFile());
+        assertEquals("natural", defaults.idlePoseStyle);
+        assertEquals("idle", defaults.idleAnimationKey());
+        assertEquals("walk", defaults.walkAnimationKey());
+
+        defaults.idlePoseStyle = "cute";
+        ModelConfigData cute = defaults.normalizedCopy();
+        assertEquals("idle_cute", cute.idleAnimationKey());
+        assertEquals("walk_cute", cute.walkAnimationKey());
+        defaults.idlePoseStyle = "mature";
+        ModelConfigData mature = defaults.copy().normalizeInPlace();
+        assertEquals("idle_mature", mature.idleAnimationKey());
+        assertEquals("walk_mature", mature.walkAnimationKey());
+        for (String key : new String[]{"sprint", "sprintStop", "crouch", "crouch_walk"}) {
+            assertEquals(key, new ModelConfigData().motionAnimationKey(key));
+            assertEquals(key + "_cute", cute.motionAnimationKey(key));
+            assertEquals(key + "_mature", mature.motionAnimationKey(key));
+        }
+
+        mature.save(dir.resolve("mature.json").toFile());
+        ModelConfigData loaded = ModelConfigData.load(dir.resolve("mature.json").toFile());
+        assertEquals("mature", loaded.idlePoseStyle);
+        assertEquals("walk_mature", loaded.walkAnimationKey());
+
+        ModelConfigData invalid = new ModelConfigData();
+        invalid.idlePoseStyle = "missing";
+        assertEquals("walk", invalid.walkAnimationKey());
+        assertEquals("natural", invalid.normalizeInPlace().idlePoseStyle);
+        invalid.idlePoseStyle = null;
+        assertEquals("idle", invalid.idleAnimationKey());
+        assertEquals("walk", invalid.walkAnimationKey());
+        assertEquals("natural", invalid.normalizedCopy().idlePoseStyle);
+    }
 }

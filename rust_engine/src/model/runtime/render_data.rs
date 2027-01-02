@@ -7,22 +7,44 @@ impl MmdModel {
     }
 
     /// 设置模型位置和朝向（用于惯性计算）
-    /// x, y, z: Minecraft 世界坐标（方块/米），自动按 1 方块 = 10 MMD 局部单位换算速度与惯性
+    /// x, y, z: Minecraft 世界坐标（方块）。惯性以方块/秒计算，不转换成 PMX 长度单位，
+    /// 避免把配置的惯性效果额外放大 10 倍。
     pub fn set_model_position_and_yaw(&mut self, x: f32, y: f32, z: f32, yaw: f32) {
         let cos_y = yaw.cos();
         let sin_y = yaw.sin();
-        let mmd_scale = 10.0_f32;
         self.model_transform = Mat4::from_cols(
             Vec4::new(cos_y, 0.0, sin_y, 0.0),
             Vec4::new(0.0, 1.0, 0.0, 0.0),
             Vec4::new(-sin_y, 0.0, cos_y, 0.0),
-            Vec4::new(x * mmd_scale, y * mmd_scale, z * mmd_scale, 1.0),
+            Vec4::new(x, y, z, 1.0),
         );
     }
 
     /// 获取模型全局变换
     pub fn model_transform(&self) -> Mat4 {
         self.model_transform
+    }
+
+    /// 设置环境地面、方块碰撞体与双足支撑面采样数据
+    pub fn set_environment_colliders(
+        &mut self,
+        ground_y: Option<f32>,
+        model_scale: f32,
+        block_aabbs: &[[f32; 6]],
+    ) {
+        self.env_ground_y = ground_y.filter(|y| y.is_finite());
+        self.env_model_scale = if model_scale.is_finite() && model_scale > 1e-4 {
+            model_scale
+        } else {
+            1.0
+        };
+        self.env_block_aabbs.clear();
+        let count = block_aabbs.len().min(16);
+        self.env_block_aabbs.extend_from_slice(&block_aabbs[..count]);
+    }
+
+    pub(crate) fn locomotion_input_mut(&mut self) -> &mut LocomotionInput {
+        &mut self.locomotion_input
     }
 
     /// 设置 VRM 模型标志
@@ -51,6 +73,12 @@ impl MmdModel {
             'L',
             &["左手首", "左腕", "left_hand", "LeftHand"],
         )
+    }
+
+    /// Evaluated bone global matrix, including bind translation and physics, never an inverse-bind skinning matrix.
+    pub fn get_bone_attachment_matrix(&self, name: &str) -> Option<Mat4> {
+        self.bone_manager.find_bone_by_name(name)
+            .map(|index| self.bone_manager.get_global_transform(index))
     }
 
     fn get_hand_attachment_matrix(
@@ -84,6 +112,24 @@ impl MmdModel {
     /// 获取 UV 数据指针
     pub fn get_uvs_ptr(&self) -> *const f32 {
         self.update_uvs_raw.as_ptr()
+    }
+
+    /// 获取每顶点描边倍率指针
+    pub fn get_edge_scales_ptr(&self) -> *const f32 {
+        self.edge_scales.as_ptr()
+    }
+
+    /// 获取每顶点描边倍率切片（长度不足时自动回退至顶点列表）
+    pub fn copy_edge_scales_into(&self, dst: &mut [f32]) -> usize {
+        let count = self.vertices.len().min(dst.len());
+        if self.edge_scales.len() >= count {
+            dst[..count].copy_from_slice(&self.edge_scales[..count]);
+        } else {
+            for (slot, vertex) in dst[..count].iter_mut().zip(&self.vertices[..count]) {
+                *slot = vertex.edge_scale;
+            }
+        }
+        count
     }
 
     /// 获取索引数据指针
@@ -179,6 +225,76 @@ impl MmdModel {
         }
 
         count
+    }
+
+    /// 按单次 Draw 的视图与 LOD 等级选择子网格范围。
+    pub fn batch_get_sub_mesh_data_for_lod(
+        &mut self,
+        output: &mut [u8],
+        lod_level: usize,
+        first_person_view: bool,
+    ) -> usize {
+        if first_person_view {
+            return self.batch_get_sub_mesh_data_for_view(output, true);
+        }
+        let submeshes = if lod_level > 0 {
+            self.lod_meshes
+                .get(lod_level - 1)
+                .map_or(self.submeshes.as_slice(), |lod| lod.submeshes.as_slice())
+        } else {
+            self.submeshes.as_slice()
+        };
+        self.write_sub_mesh_data(output, submeshes)
+    }
+
+    // ========== 多级 LOD 构建与查询 ==========
+
+    /// 为高面数模型执行基础压缩（>45k 顶点）并构建多级 LOD（>15k 顶点）。
+    pub fn build_lod_meshes(&mut self) {
+        crate::model::lod::prepare_model_lods(self);
+    }
+
+    /// 可用 LOD 层级数（含 LOD0）。
+    pub fn lod_level_count(&self) -> usize {
+        1 + self.lod_meshes.len()
+    }
+
+    /// 指定 LOD 层级的索引数量（越界回退到 LOD0）。
+    pub fn lod_index_count(&self, lod_level: usize) -> usize {
+        self.lod_indices(lod_level).len()
+    }
+
+    /// 指定 LOD 层级的索引切片（越界回退到 LOD0）。
+    pub fn lod_indices(&self, lod_level: usize) -> &[u32] {
+        if lod_level == 0 {
+            &self.indices
+        } else {
+            self.lod_meshes
+                .get(lod_level - 1)
+                .map_or(self.indices.as_slice(), |lod| lod.indices.as_slice())
+        }
+    }
+
+    /// 指定 LOD 层级的活跃顶点数量（LOD0 返回总顶点数）。
+    pub fn lod_active_vertex_count(&self, lod_level: usize) -> usize {
+        if lod_level == 0 {
+            self.vertices.len()
+        } else {
+            self.lod_meshes
+                .get(lod_level - 1)
+                .map_or(self.vertices.len(), |lod| lod.active_vertices.len())
+        }
+    }
+
+    /// 指定 LOD 层级的活跃顶点索引切片（LOD0 为空，表示全量顶点）。
+    pub fn lod_active_vertices(&self, lod_level: usize) -> &[u32] {
+        if lod_level == 0 {
+            &[]
+        } else {
+            self.lod_meshes
+                .get(lod_level - 1)
+                .map_or(&[], |lod| lod.active_vertices.as_slice())
+        }
     }
 
     // ========== GPU 蒙皮相关方法 ==========
@@ -331,7 +447,9 @@ impl MmdModel {
 
     // ========== GPU Morph ==========
 
-    /// 初始化 GPU 顶点 Morph 数据（稀疏→密集格式）
+    /// 初始化 GPU 顶点 Morph 数据（CSR 稀疏格式）
+    ///
+    /// 布局：`[ranges: u32 * (vertex_count + 1), entries: (morph_idx, dx_bits, dy_bits, dz_bits) * E]`
     pub fn init_gpu_morph_data(&mut self) {
         if self.gpu_morph_initialized {
             return;
@@ -355,53 +473,152 @@ impl MmdModel {
 
         self.vertex_morph_count = self.vertex_morph_indices.len();
 
-        if self.vertex_morph_count == 0 {
-            log::info!("模型没有顶点 Morph，跳过 GPU Morph 初始化");
+        if self.vertex_morph_count == 0 || vertex_count == 0 {
+            self.gpu_morph_offsets.clear();
+            self.gpu_morph_weights.clear();
             self.gpu_morph_initialized = true;
             return;
         }
 
-        // 分配密集格式的偏移数据：morph_count * vertex_count * 3 (xyz)
-        let total_floats = self.vertex_morph_count * vertex_count * 3;
-        self.gpu_morph_offsets = vec![0.0f32; total_floats];
-        self.gpu_morph_weights = vec![0.0f32; self.vertex_morph_count];
-
-        // 填充稀疏数据到密集格式
+        let mut per_vertex: Vec<Vec<(u32, Vec3)>> = vec![Vec::new(); vertex_count];
         for (morph_idx, &global_morph_idx) in self.vertex_morph_indices.iter().enumerate() {
             if let Some(morph) = self.morph_manager.get_morph(global_morph_idx) {
-                let base_offset = morph_idx * vertex_count * 3;
+                let m = morph_idx as u32;
                 for offset in &morph.vertex_offsets {
                     let vid = offset.vertex_index as usize;
-                    if vid < vertex_count {
-                        let idx = base_offset + vid * 3;
-                        self.gpu_morph_offsets[idx] = offset.offset.x;
-                        self.gpu_morph_offsets[idx + 1] = offset.offset.y;
-                        self.gpu_morph_offsets[idx + 2] = offset.offset.z;
+                    if vid >= vertex_count {
+                        continue;
+                    }
+                    let bucket = &mut per_vertex[vid];
+                    if let Some((_, existing)) = bucket.iter_mut().find(|(id, _)| *id == m) {
+                        *existing += offset.offset;
+                    } else {
+                        bucket.push((m, offset.offset));
                     }
                 }
             }
         }
 
+        let mut total_entries = 0usize;
+        for bucket in &mut per_vertex {
+            bucket.retain(|(_, delta)| delta.length_squared() > 1e-12);
+            total_entries += bucket.len();
+        }
+
+        let header_len = vertex_count + 1;
+        self.gpu_morph_offsets.clear();
+        self.gpu_morph_offsets.reserve(header_len + total_entries * 4);
+        self.gpu_morph_offsets.resize(header_len, 0);
+        self.gpu_morph_weights = vec![0.0f32; self.vertex_morph_count];
+
+        let mut cursor = 0u32;
+        for (vid, bucket) in per_vertex.into_iter().enumerate() {
+            self.gpu_morph_offsets[vid] = cursor;
+            for (morph_idx, delta) in bucket {
+                self.gpu_morph_offsets.push(morph_idx);
+                self.gpu_morph_offsets.push(delta.x.to_bits());
+                self.gpu_morph_offsets.push(delta.y.to_bits());
+                self.gpu_morph_offsets.push(delta.z.to_bits());
+                cursor += 1;
+            }
+        }
+        self.gpu_morph_offsets[vertex_count] = cursor;
+
         self.gpu_morph_initialized = true;
         log::info!(
-            "GPU Morph 数据初始化完成: {} 个顶点 Morph, 数据大小 {:.2} MB",
+            "GPU Morph CSR 初始化完成: {} 个顶点 Morph, {} 条稀疏偏移, 数据大小 {:.2} MB",
             self.vertex_morph_count,
-            (total_floats * 4) as f64 / 1024.0 / 1024.0
+            total_entries,
+            (self.gpu_morph_offsets.len() * 4) as f64 / 1024.0 / 1024.0
         );
+    }
+
+    pub(crate) fn bump_pose_eval_generation(&mut self) {
+        self.pose_eval_generation = self.pose_eval_generation.wrapping_add(1).max(1);
     }
 
     /// 计算并缓存所有 Morph 的有效权重（递归展开 Group/Flip）
     pub(super) fn compute_and_cache_effective_weights(&mut self) {
         let morph_count = self.morph_manager.morph_count();
         if morph_count == 0 {
+            self.effective_weights_buf.clear();
+            self.effective_weights_generation = self.pose_eval_generation;
             return;
         }
         self.effective_weights_buf.resize(morph_count, 0.0);
-        for w in self.effective_weights_buf.iter_mut() {
-            *w = 0.0;
-        }
+        self.effective_weights_buf.fill(0.0);
         self.morph_manager
             .compute_effective_weights_into(&mut self.effective_weights_buf);
+        self.effective_weights_generation = self.pose_eval_generation;
+    }
+
+    /// 单次锁定读取同一姿态的骨骼全局矩阵与 raw/effective Morph 权重；不触发物理步进。
+    pub fn copy_vfx_pose(
+        &mut self,
+        bone_indices: &[usize],
+        raw_morph_indices: &[usize],
+        effective_morph_indices: &[usize],
+        out_floats: &mut [f32],
+    ) -> Result<usize, i32> {
+        if bone_indices.len() > 32 || raw_morph_indices.len() + effective_morph_indices.len() > 64 {
+            return Err(-3);
+        }
+        let needed = bone_indices
+            .len()
+            .checked_mul(16)
+            .and_then(|n| n.checked_add(raw_morph_indices.len()))
+            .and_then(|n| n.checked_add(effective_morph_indices.len()))
+            .ok_or(-6)?;
+        if out_floats.len() < needed {
+            return Err(-6);
+        }
+
+        let bone_count = self.bone_manager.bone_count();
+        let morph_count = self.morph_manager.morph_count();
+
+        if !effective_morph_indices.is_empty()
+            && (self.effective_weights_generation != self.pose_eval_generation
+                || self.effective_weights_buf.len() != morph_count)
+        {
+            self.compute_and_cache_effective_weights();
+        }
+
+        let mut cursor = 0usize;
+        for &idx in bone_indices {
+            if idx >= bone_count {
+                return Err(-2);
+            }
+            let mat = self.bone_manager.get_global_transform(idx).to_cols_array();
+            for v in mat {
+                if !v.is_finite() {
+                    return Err(-4);
+                }
+                out_floats[cursor] = v;
+                cursor += 1;
+            }
+        }
+        for &idx in raw_morph_indices {
+            let Some(morph) = self.morph_manager.get_morph(idx) else {
+                return Err(-2);
+            };
+            if !morph.weight.is_finite() {
+                return Err(-4);
+            }
+            out_floats[cursor] = morph.weight;
+            cursor += 1;
+        }
+        for &idx in effective_morph_indices {
+            if idx >= morph_count {
+                return Err(-2);
+            }
+            let weight = self.effective_weights_buf.get(idx).copied().unwrap_or(0.0);
+            if !weight.is_finite() {
+                return Err(-4);
+            }
+            out_floats[cursor] = weight;
+            cursor += 1;
+        }
+        Ok(cursor)
     }
 
     /// 同步 GPU Morph 权重（公共接口，供 JNI 调用）
@@ -429,7 +646,7 @@ impl MmdModel {
         self.vertex_morph_count
     }
 
-    pub fn get_gpu_morph_offsets_ptr(&self) -> *const f32 {
+    pub fn get_gpu_morph_offsets_ptr(&self) -> *const u32 {
         self.gpu_morph_offsets.as_ptr()
     }
 
@@ -447,7 +664,9 @@ impl MmdModel {
 
     // ========== GPU UV Morph ==========
 
-    /// 初始化 GPU UV Morph 数据（稀疏→密集格式）
+    /// 初始化 GPU UV Morph 数据（CSR 稀疏格式）
+    ///
+    /// 布局：`[ranges: u32 * (vertex_count + 1), entries: (uv_morph_idx, du_bits, dv_bits) * E]`
     pub fn init_gpu_uv_morph_data(&mut self) {
         if self.gpu_uv_morph_initialized {
             return;
@@ -472,37 +691,63 @@ impl MmdModel {
 
         self.uv_morph_count = self.uv_morph_indices.len();
 
-        if self.uv_morph_count == 0 {
-            log::info!("模型没有 UV Morph，跳过 GPU UV Morph 初始化");
+        if self.uv_morph_count == 0 || vertex_count == 0 {
+            self.gpu_uv_morph_offsets.clear();
+            self.gpu_uv_morph_weights.clear();
             self.gpu_uv_morph_initialized = true;
             return;
         }
 
-        // 分配密集格式的偏移数据：uv_morph_count * vertex_count * 2 (uv)
-        let total_floats = self.uv_morph_count * vertex_count * 2;
-        self.gpu_uv_morph_offsets = vec![0.0f32; total_floats];
-        self.gpu_uv_morph_weights = vec![0.0f32; self.uv_morph_count];
-
-        // 填充稀疏数据到密集格式
+        let mut per_vertex: Vec<Vec<(u32, Vec2)>> = vec![Vec::new(); vertex_count];
         for (morph_idx, &global_morph_idx) in self.uv_morph_indices.iter().enumerate() {
             if let Some(morph) = self.morph_manager.get_morph(global_morph_idx) {
-                let base_offset = morph_idx * vertex_count * 2;
+                let m = morph_idx as u32;
                 for offset in &morph.uv_offsets {
                     let vid = offset.vertex_index as usize;
-                    if vid < vertex_count {
-                        let idx = base_offset + vid * 2;
-                        self.gpu_uv_morph_offsets[idx] = offset.offset.x;
-                        self.gpu_uv_morph_offsets[idx + 1] = offset.offset.y;
+                    if vid >= vertex_count {
+                        continue;
+                    }
+                    let delta = Vec2::new(offset.offset.x, offset.offset.y);
+                    let bucket = &mut per_vertex[vid];
+                    if let Some((_, existing)) = bucket.iter_mut().find(|(id, _)| *id == m) {
+                        *existing += delta;
+                    } else {
+                        bucket.push((m, delta));
                     }
                 }
             }
         }
 
+        let mut total_entries = 0usize;
+        for bucket in &mut per_vertex {
+            bucket.retain(|(_, delta)| delta.length_squared() > 1e-12);
+            total_entries += bucket.len();
+        }
+
+        let header_len = vertex_count + 1;
+        self.gpu_uv_morph_offsets.clear();
+        self.gpu_uv_morph_offsets.reserve(header_len + total_entries * 3);
+        self.gpu_uv_morph_offsets.resize(header_len, 0);
+        self.gpu_uv_morph_weights = vec![0.0f32; self.uv_morph_count];
+
+        let mut cursor = 0u32;
+        for (vid, bucket) in per_vertex.into_iter().enumerate() {
+            self.gpu_uv_morph_offsets[vid] = cursor;
+            for (morph_idx, delta) in bucket {
+                self.gpu_uv_morph_offsets.push(morph_idx);
+                self.gpu_uv_morph_offsets.push(delta.x.to_bits());
+                self.gpu_uv_morph_offsets.push(delta.y.to_bits());
+                cursor += 1;
+            }
+        }
+        self.gpu_uv_morph_offsets[vertex_count] = cursor;
+
         self.gpu_uv_morph_initialized = true;
         log::info!(
-            "GPU UV Morph 数据初始化完成: {} 个 UV Morph, 数据大小 {:.2} KB",
+            "GPU UV Morph CSR 初始化完成: {} 个 UV Morph, {} 条稀疏偏移, 数据大小 {:.2} KB",
             self.uv_morph_count,
-            (total_floats * 4) as f64 / 1024.0
+            total_entries,
+            (self.gpu_uv_morph_offsets.len() * 4) as f64 / 1024.0
         );
     }
 
@@ -526,7 +771,7 @@ impl MmdModel {
     }
 
     /// 获取 GPU UV Morph 偏移数据指针
-    pub fn get_gpu_uv_morph_offsets_ptr(&self) -> *const f32 {
+    pub fn get_gpu_uv_morph_offsets_ptr(&self) -> *const u32 {
         self.gpu_uv_morph_offsets.as_ptr()
     }
 
@@ -654,5 +899,121 @@ impl MmdModel {
             ]);
         }
         &self.material_morph_results_flat_cache
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_attachment_uses_final_bone_global_transform_not_skinning_offset() {
+        let mut model = MmdModel::new();
+        let mut bone = crate::skeleton::BoneLink::new("head".into());
+        bone.initial_position = Vec3::new(1.0, 2.0, 3.0);
+        model.bone_manager.add_bone(bone);
+        model.bone_manager.build_hierarchy();
+        model.bone_manager.update_transforms(false);
+        let bind = model.get_bone_attachment_matrix("head").unwrap();
+        assert_eq!(bind.w_axis.truncate(), Vec3::new(1.0, 2.0, 3.0));
+        assert!(!bind.abs_diff_eq(model.bone_manager.get_skinning_matrices()[0], 1e-5));
+        let evaluated = Mat4::from_rotation_translation(Quat::from_rotation_y(0.6), Vec3::new(3.0, 8.0, -4.0));
+        model.bone_manager.set_global_transform_physics(0, evaluated);
+        assert!(model.get_bone_attachment_matrix("head").unwrap().abs_diff_eq(evaluated, 1e-5));
+        assert!(model.get_bone_attachment_matrix("missing").is_none());
+    }
+
+    #[test]
+    fn model_world_position_for_inertia_stays_in_minecraft_blocks() {
+        let mut model = MmdModel::new();
+        model.set_model_position_and_yaw(3.0, 4.0, 5.0, 0.0);
+
+        assert_eq!(
+            model.model_transform().w_axis.truncate(),
+            Vec3::new(3.0, 4.0, 5.0)
+        );
+    }
+
+    #[test]
+    fn copy_edge_scales_preserves_per_vertex_pmx_weights() {
+        let mut model = MmdModel::new();
+        model.vertices = vec![
+            RuntimeVertex { position: Vec3::ZERO, normal: Vec3::Z, uv: Vec2::ZERO, edge_scale: 0.0 },
+            RuntimeVertex { position: Vec3::ONE, normal: Vec3::Z, uv: Vec2::ZERO, edge_scale: 1.75 },
+        ];
+        model.edge_scales = vec![0.0, 1.75];
+        let mut out = [0.0f32; 2];
+        assert_eq!(model.copy_edge_scales_into(&mut out), 2);
+        assert_eq!(out, [0.0, 1.75]);
+    }
+
+    #[test]
+    fn copy_vfx_pose_matches_c5_group_flip_idempotent_cpu_gpu_and_error_codes() {
+        use crate::morph::{GroupMorphOffset, Morph, MorphType};
+
+        let mut model = MmdModel::new();
+        let mut bone = crate::skeleton::BoneLink::new("chest".into());
+        bone.initial_position = Vec3::new(1.0, 2.0, 3.0);
+        model.bone_manager.add_bone(bone);
+        model.bone_manager.build_hierarchy();
+        model.bone_manager.update_transforms(false);
+
+        // Morph 0: leaf "发光" (raw=0.2)
+        // Morph 1: Group "发光组" (weight=0.5, influence=0.6 -> +0.3 to leaf => effective=0.5!)
+        // Morph 2: Flip "发光翻页" (weight=0.0 when testing group)
+        let leaf = Morph::new("发光".into(), MorphType::Material);
+        let mut group = Morph::new("发光组".into(), MorphType::Group);
+        group.group_offsets.push(GroupMorphOffset { morph_index: 0, influence: 0.6 });
+        let mut flip = Morph::new("发光翻页".into(), MorphType::Flip);
+        flip.group_offsets.push(GroupMorphOffset { morph_index: 0, influence: 0.4 });
+        flip.group_offsets.push(GroupMorphOffset { morph_index: 0, influence: 0.8 });
+
+        model.morph_manager.add_morph(leaf);
+        model.morph_manager.add_morph(group);
+        model.morph_manager.add_morph(flip);
+
+        // Test both CPU and GPU paths produce identical raw/effective results.
+        for cpu in [true, false] {
+            model.set_user_morph_weight(0, 0.2);
+            model.set_user_morph_weight(1, 0.5);
+            model.set_user_morph_weight(2, 0.0);
+            if cpu {
+                model.tick_animation(0.0);
+            } else {
+                model.tick_animation_no_skinning(0.0);
+            }
+            let mut out = [0.0f32; 32];
+            let n = model.copy_vfx_pose(&[0], &[0, 1], &[0], &mut out).unwrap();
+            assert_eq!(n, 16 + 2 + 1);
+            assert!((out[12] - 1.0).abs() < 1e-5);
+            assert!((out[13] - 2.0).abs() < 1e-5);
+            assert!((out[14] - 3.0).abs() < 1e-5);
+            assert!((out[16] - 0.2).abs() < 1e-5, "leaf raw must be 0.2");
+            assert!((out[17] - 0.5).abs() < 1e-5, "group raw must be 0.5");
+            assert!((out[18] - 0.5).abs() < 1e-5, "leaf effective must be 0.2 + 0.5*0.6 = 0.5");
+
+            // Double-read in same frame MUST be idempotent (never double-accumulate!).
+            let mut out2 = [0.0f32; 32];
+            assert_eq!(model.copy_vfx_pose(&[0], &[0, 1], &[0], &mut out2).unwrap(), n);
+            assert_eq!(&out[..n], &out2[..n]);
+        }
+
+        // Flip morph selects slot 1 (influence=0.8) when weight=0.75.
+        model.set_user_morph_weight(0, 0.0);
+        model.set_user_morph_weight(1, 0.0);
+        model.set_user_morph_weight(2, 0.75);
+        let mut out_flip = [0.0f32; 8];
+        assert_eq!(model.copy_vfx_pose(&[], &[2], &[0], &mut out_flip).unwrap(), 2);
+        assert!((out_flip[0] - 0.75).abs() < 1e-5);
+        assert!((out_flip[1] - 0.8).abs() < 1e-5);
+
+        // Error codes: OOB index (-2), over budget (-3), short buffer (-6).
+        let mut small = [0.0f32; 1];
+        assert_eq!(model.copy_vfx_pose(&[99], &[], &[], &mut [0.0; 16]), Err(-2));
+        assert_eq!(model.copy_vfx_pose(&[], &[99], &[], &mut small), Err(-2));
+        assert_eq!(model.copy_vfx_pose(&[], &[], &[99], &mut small), Err(-2));
+        assert_eq!(model.copy_vfx_pose(&[0; 33], &[], &[], &mut [0.0; 600]), Err(-3));
+        assert_eq!(model.copy_vfx_pose(&[], &[0; 40], &[0; 25], &mut [0.0; 65]), Err(-3));
+        assert_eq!(model.copy_vfx_pose(&[0], &[], &[], &mut small), Err(-6));
     }
 }

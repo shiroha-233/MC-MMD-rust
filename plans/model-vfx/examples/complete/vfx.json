@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "sockets": {
+    "chest": {"bone": "上半身2", "offset": [0, 1.5, -5], "rotation_deg": [0, 180, 0]},
+    "lid": {"model": "box", "bone": "ふた", "offset": [0, 0.5, 0]},
+    "blade_base": {"bone": "右手首", "offset": [0, 0, 0]},
+    "blade_tip": {"bone": "右手首", "offset": [0, 0, -9]}
+  },
+  "effects": [
+    {
+      "id": "box",
+      "type": "attached_prop",
+      "when": {"state": "fishing", "fade_out": 0.25},
+      "socket": "chest",
+      "asset": "props/gacha_box.pmx",
+      "scale": 1,
+      "animation": {"file": "props/open.vmd", "play_on": "fishing_biting", "playback": "once_hold"}
+    },
+    {
+      "id": "box_rune",
+      "type": "material_override",
+      "when": {"state": "fishing", "fade_out": 0.25},
+      "target": {"model": "box", "index": 1, "name": "Rune"},
+      "emission": {"mask": "textures/rune_mask.png", "color": [0.45, 0.85, 1], "intensity": 1.5},
+      "uv_scroll": [0, 0.35]
+    },
+    {
+      "id": "staff_light",
+      "type": "material_override",
+      "when": {"morph": "发光", "source": "effective", "on": 0.05, "off": 0.03},
+      "target": {"model": "owner", "index": 4, "name": "Staff_Rune"},
+      "emission": {"color": [0.5, 0.8, 1], "intensity": {"by": "weight", "from": 0, "to": 2}}
+    },
+    {
+      "id": "box_exit",
+      "type": "material_override",
+      "when": {"state": "fishing", "fade_out": 0.25},
+      "target": {"model": "box", "index": 0, "name": "Shell"},
+      "dissolve": {
+        "texture": "textures/noise.png",
+        "threshold": {"by": "fade_out", "from": 0, "to": 1},
+        "edge_width": 0.04,
+        "edge_color": [0.3, 0.8, 1]
+      }
+    },
+    {
+      "id": "spark",
+      "type": "particle_emitter",
+      "when": {"event": "fishing_biting", "duration": 0.1},
+      "socket": "lid",
+      "max_particles": 32,
+      "emitter": {
+        "space": "world",
+        "blend": "additive",
+        "texture": "textures/spark.png",
+        "burst": 24,
+        "lifetime": [0.35, 0.8],
+        "speed": [0.8, 1.6],
+        "acceleration": [0, -2, 0],
+        "size": [0.045, 0.008],
+        "color_start": [0.8, 0.9, 1, 1],
+        "color_end": [0.35, 0.65, 1, 0]
+      }
+    },
+    {
+      "id": "slash",
+      "type": "ribbon_trail",
+      "when": {"event": "attack", "duration": 0.3},
+      "socket_start": "blade_base",
+      "socket_end": "blade_tip",
+      "blend": "additive",
+      "texture": "textures/trail.png",
+      "lifetime": 0.18,
+      "max_segments": 32,
+      "color_start": [0.45, 0.85, 1, 1],
+      "color_end": [0.45, 0.85, 1, 0]
+    },
+    {
+      "id": "run_stars",
+      "type": "particle_emitter",
+      "when": {"state": "sprint"},
+      "socket": "chest",
+      "max_particles": 48,
+      "bedrock": "particles/run_stars.particle.json"
+    }
+  ]
+}

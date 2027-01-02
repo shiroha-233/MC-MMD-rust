@@ -1,6 +1,6 @@
 //! MMD 运行时模型
 
-use crate::animation::{AnimationLayerManager, VmdAnimation};
+use crate::animation::{AnimationLayerManager, BonePose, VmdAnimation};
 use crate::model::hand_attachment::find_hand_attachment;
 use crate::model::tacz_arm_targets::{
     apply_tacz_arm_targets, TaczArmApplyOutcome, TaczArmSolverCache, TaczArmTargets,
@@ -26,16 +26,30 @@ use crate::model::first_person_mesh::{
     build_first_person_mesh, refresh_first_person_mesh, FirstPersonMesh,
 };
 use crate::model::VrmExtensions;
-use crate::model::{MmdMaterial, RuntimeVertex, SubMesh, VertexWeight};
+use crate::model::{LodMesh, MmdMaterial, RuntimeVertex, SubMesh, VertexWeight};
+pub(crate) use locomotion::{LocomotionInput, MAX_SURFACES as MAX_LOCOMOTION_SURFACES};
+use locomotion::LocomotionState;
 
 mod animation;
+mod locomotion;
 mod head_eye;
+mod idle_expression;
+mod issue_diagnostics;
 mod material_visibility;
+#[cfg(not(feature = "legacy-physics"))]
 mod physics;
+#[cfg(feature = "legacy-physics")]
+#[path = "physics_legacy.rs"]
+mod physics;
+mod physics_snapshots;
+mod prop_physics;
 mod render_data;
 mod tail_options;
+mod vpd_pose;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod animation_transition_tests;
 mod vr;
 
 thread_local! {
@@ -85,6 +99,7 @@ pub struct MmdModel {
     pub weights: Vec<VertexWeight>,
     pub materials: Vec<MmdMaterial>,
     pub submeshes: Vec<SubMesh>,
+    pub(crate) lod_meshes: Vec<LodMesh>,
     pub texture_paths: Vec<String>,
     pub rigid_bodies: Vec<mmd::pmx::rigid_body::RigidBody>,
     pub joints: Vec<mmd::pmx::joint::Joint>,
@@ -97,6 +112,8 @@ pub struct MmdModel {
     pub update_positions_raw: Vec<f32>,
     pub update_normals_raw: Vec<f32>,
     pub update_uvs_raw: Vec<f32>,
+    /// 每顶点 PMX 描边倍率（变宽描边权重）
+    pub edge_scales: Vec<f32>,
 
     // 子系统
     pub bone_manager: BoneManager,
@@ -137,14 +154,23 @@ pub struct MmdModel {
 
     // 模型全局变换
     model_transform: Mat4,
+    prop_physics_frame: Option<prop_physics::PropPhysicsFrame>,
+
+    // ======== 环境碰撞与台阶双足自适应 IK ========
+    env_ground_y: Option<f32>,
+    env_model_scale: f32,
+    env_block_aabbs: Vec<[f32; 6]>,
+    locomotion_input: LocomotionInput,
+    locomotion: LocomotionState,
 
     // 物理系统
     physics: Option<MMDPhysics>,
     physics_enabled: bool,
     /// 尾巴物理选项（每模型独立）。
     tail_idle_lift: bool,
+    tail_blocks_per_model_unit: f32,
     tail_movement_boost: bool,
-    /// LOD 暂停恢复后需先按当前骨骼姿态重同步，避免约束追赶旧刚体。
+    /// 重置请求或 LOD 暂停恢复后按下一次有效动画姿态重同步。
     physics_resync_pending: bool,
     /// 全局物理构建配置变化后在下一次模型更新时安全重建。
     physics_rebuild_pending: bool,
@@ -167,9 +193,9 @@ pub struct MmdModel {
     /// 原始法线（未蒙皮，用于 GPU 蒙皮）
     original_normals: Vec<f32>,
 
-    // GPU Morph 数据缓冲区
-    /// 顶点 Morph 偏移数据（密集格式：morph_count * vertex_count * 3）
-    gpu_morph_offsets: Vec<f32>,
+    // GPU Morph 数据缓冲区（CSR 稀疏格式）
+    /// 顶点 Morph CSR 缓冲：[ranges(vertex_count + 1), entries(E * 4: morph_idx, dx_bits, dy_bits, dz_bits)]
+    gpu_morph_offsets: Vec<u32>,
     /// Morph 权重数组（用于 GPU）
     gpu_morph_weights: Vec<f32>,
     /// 顶点 Morph 索引映射（GPU Morph 索引 -> MorphManager 索引）
@@ -179,9 +205,9 @@ pub struct MmdModel {
     /// GPU Morph 数据是否已初始化
     gpu_morph_initialized: bool,
 
-    // GPU UV Morph 数据缓冲区
-    /// UV Morph 偏移数据（密集格式：uv_morph_count * vertex_count * 2）
-    gpu_uv_morph_offsets: Vec<f32>,
+    // GPU UV Morph 数据缓冲区（CSR 稀疏格式）
+    /// UV Morph CSR 缓冲：[ranges(vertex_count + 1), entries(E * 3: uv_morph_idx, du_bits, dv_bits)]
+    gpu_uv_morph_offsets: Vec<u32>,
     /// UV Morph 权重数组（用于 GPU）
     gpu_uv_morph_weights: Vec<f32>,
     /// UV Morph 索引映射（GPU UV Morph 索引 -> MorphManager 索引）
@@ -193,12 +219,17 @@ pub struct MmdModel {
 
     /// Group/Flip Morph 递归展开后的有效权重缓冲区（每帧复用，避免分配）
     effective_weights_buf: Vec<f32>,
+    /// 任何姿态或 Morph 变更递增此代次，避免同帧重复读取有效权重时二次累加或拿旧值。
+    pose_eval_generation: u64,
+    effective_weights_generation: u64,
 
     /// 材质 Morph 结果展平缓存（避免每帧分配）
     material_morph_results_flat_cache: Vec<f32>,
 
     // VPD 骨骼姿势覆盖（骨骼索引 -> (位移, 旋转)）
     vpd_bone_overrides: HashMap<usize, (Vec3, Quat)>,
+    external_bone_overrides: HashMap<usize, (Vec3, Quat)>,
+    vpd_morph_overrides: HashMap<usize, f32>,
     external_ik_overrides: HashMap<String, bool>,
 
     // ======== 第一人称模式 ========
@@ -246,9 +277,14 @@ pub struct MmdModel {
     tacz_arm_solver_cache: TaczArmSolverCache,
     /// TaCZ 第三人称仅首次解析左右上臂骨索引。
 
-    // ======== 矩阵插值过渡 ========
-    /// 缓存的蒙皮矩阵（过渡开始时的状态）
-    transition_matrices: Vec<Mat4>,
+    // ======== 动画输入姿态过渡 ========
+    /// 上一帧混合后的动画输入，不包含物理、头部追踪或 IK 回写。
+    animation_input_pose: Vec<BonePose>,
+    /// 过渡起点，支持在现有过渡中再次切换动作。
+    transition_pose: Vec<BonePose>,
+    /// 由动作声明的手臂和腿部过渡路径。
+    transition_arcs: Option<animation::TransitionArcs>,
+    idle_expression: Option<idle_expression::IdleExpression>,
     /// 过渡进度（0.0 - 1.0）
     transition_progress: f32,
     /// 过渡时长（秒）
@@ -266,6 +302,7 @@ impl MmdModel {
             weights: Vec::new(),
             materials: Vec::new(),
             submeshes: Vec::new(),
+            lod_meshes: Vec::new(),
             texture_paths: Vec::new(),
             rigid_bodies: Vec::new(),
             joints: Vec::new(),
@@ -275,6 +312,7 @@ impl MmdModel {
             update_positions_raw: Vec::new(),
             update_normals_raw: Vec::new(),
             update_uvs_raw: Vec::new(),
+            edge_scales: Vec::new(),
             bone_manager: BoneManager::new(),
             morph_manager: MorphManager::new(),
             animation_layer_manager: AnimationLayerManager::new(4), // 默认4层
@@ -300,9 +338,16 @@ impl MmdModel {
             is_vrm: false,
             vrm_runtime_state: None,
             model_transform: Mat4::IDENTITY,
+            prop_physics_frame: None,
+            env_ground_y: None,
+            env_model_scale: 1.0,
+            env_block_aabbs: Vec::new(),
+            locomotion_input: LocomotionInput::default(),
+            locomotion: LocomotionState::default(),
             physics: None,
             physics_enabled: false,
             tail_idle_lift: true,
+            tail_blocks_per_model_unit: 0.09,
             tail_movement_boost: true,
             physics_resync_pending: false,
             physics_rebuild_pending: false,
@@ -325,8 +370,12 @@ impl MmdModel {
             uv_morph_count: 0,
             gpu_uv_morph_initialized: false,
             effective_weights_buf: Vec::new(),
+            pose_eval_generation: 1,
+            effective_weights_generation: 0,
             material_morph_results_flat_cache: Vec::new(),
             vpd_bone_overrides: HashMap::new(),
+            external_bone_overrides: HashMap::new(),
+            vpd_morph_overrides: HashMap::new(),
             external_ik_overrides: HashMap::new(),
             vr_hand_mode: 0,
             hand_submesh_flags: Vec::new(),
@@ -338,7 +387,10 @@ impl MmdModel {
             vr_ik_solver: VrIkSolver::new(),
             vr_debug_state: VrDebugState::default(),
             tacz_arm_solver_cache: TaczArmSolverCache::default(),
-            transition_matrices: Vec::new(),
+            animation_input_pose: Vec::new(),
+            transition_pose: Vec::new(),
+            transition_arcs: None,
+            idle_expression: None,
             transition_progress: 0.0,
             transition_duration: 0.0,
             is_transitioning: false,

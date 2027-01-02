@@ -6,6 +6,7 @@ import com.shiroha.mmdskin.forge.YsmCompat;
 import com.shiroha.mmdskin.stage.client.camera.MMDCameraController;
 import com.shiroha.mmdskin.stage.client.camera.StageCameraOrientation;
 import com.shiroha.mmdskin.player.runtime.FirstPersonManager;
+import com.shiroha.mmdskin.player.runtime.FrontViewCameraManager;
 import net.minecraft.client.Camera;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
@@ -35,6 +36,24 @@ public abstract class CameraMixin {
 
     @Shadow
     protected abstract void setRotation(float yaw, float pitch);
+
+    @Shadow
+    public abstract Vec3 getPosition();
+
+    // 在第三人称距离和墙体裁剪前校正起点，只改变前视镜头高度。
+    @Inject(method = "setup", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/Camera;setPosition(DDD)V", ordinal = 0, shift = At.Shift.AFTER))
+    private void mmdskin$alignFrontViewPivot(BlockGetter level, Entity entity, boolean detached,
+                                              boolean mirrored, float partialTick, CallbackInfo ci) {
+        if (!detached || !mirrored || MMDCameraController.getInstance().isActive()) return;
+        if (entity instanceof LivingEntity living && YsmCompat.isYsmModelActive(living)
+                && !YsmCompat.isDisableSelfModel()) return;
+        Double height = FrontViewCameraManager.getPivotHeight(entity);
+        if (height != null) {
+            Vec3 pivot = getPosition();
+            setPosition(pivot.x, height, pivot.z);
+        }
+    }
 
     @Inject(method = "setup", at = @At("TAIL"))
     private void onSetup(BlockGetter level, Entity entity, boolean detached, boolean mirrored, float partialTick, CallbackInfo ci) {

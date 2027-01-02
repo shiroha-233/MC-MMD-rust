@@ -33,6 +33,8 @@ class ToonOutputProfileTest {
 
         assertTrue(profile.isSupported(), profile.reason());
         assertTrue(profile.id().contains("entities:linear:073"));
+        org.junit.jupiter.api.Assertions.assertEquals(2, profile.colorOutputEncoding());
+        org.junit.jupiter.api.Assertions.assertEquals(0, ToonOutputProfile.vanilla().colorOutputEncoding());
         assertTrue(profile.fragmentDeclarations().contains("location = 2"));
         assertTrue(profile.fragmentWriter().contains("toonOutput1 = vec4(1.0)"));
         assertTrue(profile.fragmentWriter().contains("toonOutput2 = vec4(0.0, 0.0, 0.0, 1.0)"));
@@ -49,6 +51,9 @@ class ToonOutputProfileTest {
                 new int[]{7, 3, 0});
         assertTrue(profile.isSupported(), profile.reason());
         assertTrue(profile.fragmentWriter().contains("toonOutput2 = vec4(pow(max(color"));
+        org.junit.jupiter.api.Assertions.assertEquals(2, profile.colorOutputSlot());
+        assertFalse(profile.outlineWriter().contains("toonOutput"));
+        assertTrue(profile.outlineWriter().contains("encoded * alpha"));
     }
 
     @Test
@@ -86,6 +91,7 @@ class ToonOutputProfileTest {
 
         assertTrue(profile.isSupported(), profile.reason());
         assertTrue(profile.id().contains("sqrt-linear:0367"));
+        org.junit.jupiter.api.Assertions.assertEquals(1, profile.colorOutputEncoding());
         assertTrue(profile.fragmentWriter().contains("sqrt(pow(max(color"));
         assertTrue(profile.fragmentWriter().contains("vec4(0.0, 0.0, 0.25, 1.0)"));
         assertTrue(profile.fragmentWriter().contains("float(gl_FragCoord.z < 1.0)"));
@@ -127,5 +133,15 @@ class ToonOutputProfileTest {
         assertTrue(profile.isSupported());
         assertTrue(profile.fragmentDeclarations().contains("location = 3"));
         assertTrue(profile.fragmentWriter().contains("normal * 0.5 + 0.5"));
+    }
+
+    @Test
+    void shouldUseGenericLightingWhenColorOutputIsVerifiedWithoutNativeLighting() {
+        String fragment = "albedo.rgb = pow(albedo.rgb, vec3(2.2)); /* DRAWBUFFERS:0 */ gl_FragData[0] = albedo;";
+        ToonOutputProfile profile = ToonOutputProfile.resolve("ComplementaryShaders_v4.7.1", "gbuffers_entities",
+                fragment, "void main() {}", new int[]{0});
+        assertTrue(profile.isSupported());
+        assertTrue(profile.lightingSource().isEmpty());
+        assertTrue(profile.fragmentWriter().contains("pow(max(color"));
     }
 }

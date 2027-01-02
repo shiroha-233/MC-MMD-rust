@@ -1,0 +1,243 @@
+{
+  "schema_version": 1,
+  "id": "builtin:genshin",
+  "name": "原神风格 (Genshin)",
+  "author": "mmd-lite-core",
+  "version": "2.0.0",
+  "preset_family": "genshin",
+  "channel_packing": "genshin_ilm",
+  "global": {
+    "outline": {
+      "enabled": true,
+      "width_px": 1.12,
+      "albedo_mix": 0.68,
+      "tint": [0.21, 0.17, 0.27]
+    },
+    "ramp_cool_warm_mix": 0.18,
+    "rim": {
+      "color": [1, 0.98, 0.89],
+      "intensity": 0.155,
+      "lit_mask": 0.86,
+      "mode": "fresnel",
+      "power": 4.2
+    },
+    "rim_depth_fresnel_softness": 0,
+    "rim_shadow_color": [0.6, 0.54, 0.76],
+    "rim_shadow_intensity": 0,
+    "rim_shadow_power": 2.6,
+    "shadow_saturation_boost": 1.05,
+    "shadow_tint": [0.79, 0.8, 0.91],
+    "shadow_warm_tint": [0.99, 0.9, 0.91],
+    "tonemap": {
+      "op": "soft_clip",
+      "exposure": 1.025,
+      "vibrance": 1.025,
+      "bloom_intensity": 0.1,
+      "bloom_threshold": 1.08
+    },
+    "toon_steps": 2,
+    "transition_softness": 0.055,
+    "skin_glow": 0.085,
+    "lighting_model": "genshin_ramp"
+  },
+  "profiles": {
+    "cloth": {
+      "category": "cloth",
+      "outline_mode": "auto",
+      "outline_width_scale": 0.95,
+      "ramp_row": 0.65,
+      "rim_intensity_scale": 0.95,
+      "rim_shadow_scale": 0.85,
+      "shadow_tint": [0.76, 0.79, 0.92],
+      "soft_band_weight": 0.095,
+      "specular_step_roughness": 0.15,
+      "specular_step_threshold": 0
+    },
+    "eye": {
+      "category": "eye",
+      "emissive_boost": 0.043,
+      "eye_always_lit": 0.92,
+      "outline_width_scale": 0,
+      "rim_intensity_scale": 0,
+      "rim_shadow_scale": 0,
+      "through_hair_alpha": 0.36,
+      "toon_steps": 2,
+      "transition_softness": 0.1,
+      "outline_mode": "off"
+    },
+    "face": {
+      "bangs_shadow": true,
+      "bangs_shadow_offset_px": 3.9,
+      "bangs_shadow_tint": [0.95, 0.81, 0.785],
+      "category": "face",
+      "face_sphere_normal_blend": 0.84,
+      "outline_mode": "auto",
+      "outline_tint": [0.37, 0.22, 0.2],
+      "outline_width_scale": 0.55,
+      "ramp_row": 0.12,
+      "rim_intensity_scale": 0.2,
+      "rim_shadow_scale": 0,
+      "sdf_softness": 0.05,
+      "shadow_tint": [0.99, 0.846, 0.81],
+      "skin_sss_intensity": 0.038,
+      "soft_band_weight": 0.13,
+      "toon_steps": 2,
+      "transition_softness": 0.076,
+      "use_sdf": true
+    },
+    "hair": {
+      "category": "hair",
+      "angel_ring_color": [1, 0.94, 0.83],
+      "angel_ring_intensity": 0.098,
+      "angel_ring_width": 0.088,
+      "bangs_shadow": false,
+      "hair_view_flow_specular": false,
+      "outline_mode": "auto",
+      "outline_width_scale": 0.88,
+      "ramp_row": 0.45,
+      "rim_intensity_scale": 0.83,
+      "rim_shadow_scale": 0.65,
+      "shadow_tint": [0.81, 0.825, 0.945],
+      "soft_band_weight": 0.12,
+      "specular_model": "angel_ring",
+      "toon_steps": 2,
+      "transition_softness": 0.06
+    },
+    "metal": {
+      "category": "metal",
+      "metallic_boost": 0.49,
+      "ramp_row": 0.85,
+      "rim_intensity_scale": 1.08,
+      "rim_shadow_scale": 0.95,
+      "roughness_override": 0.35,
+      "specular_step_roughness": 0.085,
+      "specular_step_threshold": 0.5,
+      "toon_steps": 2,
+      "transition_softness": 0.037,
+      "shadow_tint": [0.72, 0.77, 0.88]
+    },
+    "skin": {
+      "category": "skin",
+      "outline_mode": "auto",
+      "outline_tint": [0.37, 0.22, 0.2],
+      "outline_width_scale": 0.73,
+      "ramp_row": 0.25,
+      "rim_intensity_scale": 0.45,
+      "rim_shadow_scale": 0.45,
+      "shadow_tint": [0.97, 0.81, 0.78],
+      "skin_sss_intensity": 0.06,
+      "soft_band_weight": 0.19,
+      "toon_steps": 2,
+      "transition_softness": 0.065
+    },
+    "stocking": {
+      "category": "stocking",
+      "outline_mode": "auto",
+      "soft_band_weight": 0.17,
+      "stocking_aniso_intensity": 0.059,
+      "stocking_aniso_power": 13,
+      "stocking_base_opacity": 0.62,
+      "stocking_dark_tint": [0.82, 0.79, 0.88],
+      "stocking_edge_bias": 0.44,
+      "stocking_sheer_tint": [1.02, 0.945, 0.925],
+      "stocking_power": 1.85,
+      "rim_intensity_scale": 0.22,
+      "rim_shadow_scale": 0.5,
+      "outline_width_scale": 0.8,
+      "ramp_row": 0.55,
+      "shadow_tint": [0.84, 0.82, 0.905]
+    },
+    "neon": {
+      "category": "neon",
+      "emissive_boost": 0.9,
+      "rim_intensity_scale": 0,
+      "outline_width_scale": 0.32
+    },
+    "line": {
+      "category": "transparent",
+      "outline_mode": "off",
+      "rim_intensity_scale": 0,
+      "rim_shadow_scale": 0,
+      "shadow_tint": [0.96, 0.94, 0.97]
+    },
+    "glass": {
+      "category": "transparent",
+      "outline_mode": "off",
+      "rim_intensity_scale": 0,
+      "rim_shadow_scale": 0,
+      "shadow_tint": [0.96, 0.97, 1]
+    }
+  },
+  "bindings": [
+    {
+      "match": {
+        "keywords": ["neon", "emissive", "霓虹", "自发光", "自発光", "ネオン"]
+      },
+      "profile": "neon"
+    },
+    {
+      "match": {
+        "names": ["Silk L", "Silk R", "Silk_L", "Silk_R", "Silk.L", "Silk.R"]
+      },
+      "profile": "stocking"
+    },
+    {
+      "match": {
+        "keywords": ["眼镜", "眼鏡", "镜片", "鏡片", "glasses", "lens", "spectacle"]
+      },
+      "profile": "glass"
+    },
+    {
+      "match": {
+        "names": ["二重", "口舌", "齿", "歯", "口线", "口線", "目影", "Catchlight"],
+        "keywords": ["眉", "睫", "まつ毛", "まつげ", "brow", "lash", "eyeline"]
+      },
+      "profile": "line"
+    },
+    {
+      "match": {
+        "names": ["颜", "颜2", "顏", "顏2", "臉", "顔", "颜1", "颜3"],
+        "keywords": ["颜.", "顏.", "颜_", "顏_", "脸部", "臉部"]
+      },
+      "profile": "face"
+    },
+    {
+      "match": {
+        "names": ["首", "肌", "肌2", "脖子", "颈部", "頸部"]
+      },
+      "profile": "skin"
+    },
+    {
+      "match": {
+        "names": ["裙", "饰", "頭飾", "头饰", "裙子"],
+        "keywords": ["hairpin", "hairclip", "hairband", "hairbow", "hair clip", "hair ribbon", "hair accessory", "headband", "头饰", "髮飾", "髪飾", "发饰"]
+      },
+      "profile": "cloth"
+    },
+    {
+      "match": {
+        "keywords": ["髮", "髪", "头发", "頭髮", "刘海", "瀏海", "发梢", "前发", "后发", "发尾"]
+      },
+      "profile": "hair"
+    },
+    {
+      "match": {
+        "keywords": ["armor", "armour", "金属", "金屬"]
+      },
+      "profile": "metal"
+    },
+    {
+      "match": {
+        "keywords": ["丝袜", "絲襪", "黑丝", "黑絲", "白丝", "白絲"]
+      },
+      "profile": "stocking"
+    },
+    {
+      "match": {
+        "names": ["Bodice", "Lining", "Leather", "Lace", "Seam", "Sole"],
+        "keywords": ["pleats"]
+      },
+      "profile": "cloth"
+    }
+  ]
+}

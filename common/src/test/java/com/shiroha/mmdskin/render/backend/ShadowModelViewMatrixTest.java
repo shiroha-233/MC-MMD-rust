@@ -18,22 +18,24 @@ class ShadowModelViewMatrixTest {
         Matrix4f destination = new Matrix4f();
         Vector3f vertex = new Vector3f(2, 0, 0);
 
-        Matrix4f result = BaseModelInstance.composeModelViewMatrix(shadowPose, destination);
+        Matrix4f result = BaseModelInstance.composeModelViewMatrix(
+                new Matrix4f().rotateY(1.2f), shadowPose, true, destination);
         assertSame(destination, result);
         assertTrue(result.transformPosition(vertex, new Vector3f())
                 .equals(new Vector3f(3, -4, 3), EPSILON));
 
-        Matrix4f turnedCameraResult = BaseModelInstance.composeModelViewMatrix(shadowPose, new Matrix4f());
+        Matrix4f turnedCameraResult = BaseModelInstance.composeModelViewMatrix(
+                new Matrix4f().rotateY(-0.7f), shadowPose, true, new Matrix4f());
         assertTrue(result.equals(turnedCameraResult, EPSILON));
     }
 
     @Test
-    void worldPoseAlreadyContainsMainCameraView() {
+    void worldPositionShouldStillIncludeMainCameraView() {
         Matrix4f camera = new Matrix4f().rotateY((float) Math.PI / 2);
         Matrix4f entity = new Matrix4f().translate(2, 3, 4).scale(0.5f);
 
-        Matrix4f worldPose = camera.mul(entity, new Matrix4f());
-        Matrix4f result = BaseModelInstance.composeModelViewMatrix(worldPose, new Matrix4f());
+        Matrix4f result = BaseModelInstance.composeModelViewMatrix(
+                camera, entity, false, new Matrix4f());
         assertTrue(result.transformPosition(new Vector3f(2, 0, 0), new Vector3f())
                 .equals(new Vector3f(4, 3, -3), EPSILON));
     }
@@ -46,9 +48,9 @@ class ShadowModelViewMatrixTest {
         Matrix4f originalEntity = new Matrix4f(entity);
         Matrix4f destination = new Matrix4f();
 
-        BaseModelInstance.composeModelViewMatrix(entity, destination);
-        BaseModelInstance.composeModelViewMatrix(camera, destination);
-        BaseModelInstance.composeModelViewMatrix(entity, destination);
+        BaseModelInstance.composeModelViewMatrix(camera, entity, true, destination);
+        BaseModelInstance.composeModelViewMatrix(camera, entity, false, destination);
+        BaseModelInstance.composeModelViewMatrix(camera, entity, true, destination);
 
         assertTrue(camera.equals(originalCamera, EPSILON));
         assertTrue(entity.equals(originalEntity, EPSILON));

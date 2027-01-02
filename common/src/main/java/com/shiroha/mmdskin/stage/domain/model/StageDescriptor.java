@@ -10,6 +10,8 @@ public final class StageDescriptor {
     private List<String> motionFiles = new ArrayList<>();
     private String cameraFile;
     private String audioFile;
+    private Float endFrame;
+    private StagePropAssignment propAssignment;
 
     public StageDescriptor() {
     }
@@ -57,11 +59,21 @@ public final class StageDescriptor {
         return !motionFiles.isEmpty();
     }
 
+    public Float getEndFrame() { return endFrame; }
+    public void setEndFrame(Float frame) { this.endFrame=frame; }
+    public StagePropAssignment getPropAssignment() { return propAssignment; }
+    public void setPropAssignment(StagePropAssignment assignment) { this.propAssignment=assignment; }
+
     public StageDescriptor copy() {
-        return new StageDescriptor(packName, motionFiles, cameraFile, audioFile);
+        StageDescriptor copy=new StageDescriptor(packName, motionFiles, cameraFile, audioFile);
+        copy.endFrame=endFrame;
+        copy.propAssignment=propAssignment;
+        return copy;
     }
 
     public boolean isValid() {
+        if (propAssignment!=null && !propAssignment.isValid()) return false;
+        if (endFrame != null && (!Float.isFinite(endFrame) || endFrame<0)) return false;
         if (!isSafeName(packName) || motionFiles.isEmpty()) {
             return false;
         }
@@ -84,10 +96,12 @@ public final class StageDescriptor {
         return name == null || name.isEmpty() || isSafeName(name);
     }
 
-    private static boolean isSafeName(String name) {
-        return name != null && !name.isEmpty()
+    public static boolean isSafeName(String name) {
+        return name != null && !name.isBlank() && name.length() <= 255 && name.equals(name.strip())
                 && !name.contains("..")
-                && !name.contains("/")
-                && !name.contains("\\");
+                && !name.endsWith(".")
+                && name.codePoints().noneMatch(c -> Character.isISOControl(c)
+                        || (c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE)
+                        || "/\\<>:\"|?*".indexOf(c) >= 0);
     }
 }

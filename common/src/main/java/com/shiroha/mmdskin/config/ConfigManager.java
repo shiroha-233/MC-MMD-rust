@@ -42,6 +42,18 @@ public class ConfigManager {
         return provider != null ? provider.isPerformanceProfilingEnabled() : false;
     }
 
+    public static boolean isDebugGpuLogEnabled() {
+        return provider != null ? provider.isDebugGpuLogEnabled() : false;
+    }
+
+    public static boolean isDebugTransparencyStagesEnabled() {
+        return provider != null && provider.isDebugTransparencyStagesEnabled();
+    }
+
+    public static boolean isDebugTransparencyModelsEnabled() {
+        return provider != null && provider.isDebugTransparencyModelsEnabled();
+    }
+
     public static int getPerformanceLogIntervalSeconds() {
         return provider != null ? provider.getPerformanceLogIntervalSeconds() : 5;
     }
@@ -70,6 +82,34 @@ public class ConfigManager {
         return provider != null ? provider.isToonRenderingEnabled() : false;
     }
 
+    public static boolean isToonDisableTransparency() {
+        return provider != null ? provider.isToonDisableTransparency() : false;
+    }
+
+    public static boolean isShadowOpaque() {
+        return provider != null && provider.isShadowOpaque();
+    }
+
+    public static boolean isToonDisableDepthSeal() {
+        return provider != null && provider.isToonDisableDepthSeal();
+    }
+
+    public static boolean isToonWorldTransparencyQueueEnabled() {
+        return provider == null || provider.isToonWorldTransparencyQueueEnabled();
+    }
+
+    public static int getToonTransparencyLayerCount() {
+        return provider != null ? provider.getToonTransparencyLayerCount() : 4;
+    }
+
+    public static float getToonAlphaCutoff() {
+        return provider != null ? provider.getToonAlphaCutoff() : 0.001f;
+    }
+
+    public static float getToonHairAlphaCutoff() {
+        return provider != null ? provider.getToonHairAlphaCutoff() : 0.001f;
+    }
+
     public static int getToonLevels() {
         return provider != null ? provider.getToonLevels() : 4;
     }
@@ -78,12 +118,69 @@ public class ConfigManager {
         return provider != null ? provider.isToonOutlineEnabled() : true;
     }
 
+    public static boolean isToonOutlineFollowLighting() {
+        return provider != null ? provider.isToonOutlineFollowLighting() : true;
+    }
+
+    public static boolean isToonOutlineMaterialColor() {
+        return provider != null ? provider.isToonOutlineMaterialColor() : false;
+    }
+
     public static float getToonOutlineWidth() {
         return provider != null ? provider.getToonOutlineWidth() : 0.0022f;
     }
 
+    public static int getToonInnerOutlinePercent() {
+        return provider != null ? provider.getToonInnerOutlinePercent() : 0;
+    }
+
+    public static float getToonTransitionSoftness() {
+        return provider != null ? provider.getToonTransitionSoftness() : 1.2f;
+    }
+
+    public static float getToonBaseBrightness() {
+        return provider != null ? provider.getToonBaseBrightness() : 0.0f;
+    }
+
+    public static float getToonShadowBrightness() {
+        return provider != null ? provider.getToonShadowBrightness() : 0.0f;
+    }
+
+    public static float getToonShaderFlatness() {
+        return provider != null ? provider.getToonShaderFlatness() : 0.0f;
+    }
+
+    public static float getToonShaderSphereSuppression() {
+        return provider != null ? provider.getToonShaderSphereSuppression() : 0.0f;
+    }
+
+    public static boolean isReceiveTerrainShadowEnabled() {
+        return provider != null && provider.isReceiveTerrainShadowEnabled();
+    }
+
+    public static boolean isTerrainTransmissionEnabled() {
+        return provider == null || provider.isTerrainTransmissionEnabled();
+    }
+
+    /** Compatibility alias for integrations that still use the pre-split key name. */
+    public static boolean isToonWholeModelLightingEnabled() {
+        return isReceiveTerrainShadowEnabled();
+    }
+
+    public static float getToonWorldShadowSoftness() {
+        return provider != null ? provider.getToonWorldShadowSoftness() : 1.5f;
+    }
+
     public static float getToonRimPower() {
         return provider != null ? provider.getToonRimPower() : 5.6f;
+    }
+
+    public static float getToonEyeEmission() {
+        return provider != null ? provider.getToonEyeEmission() : 0.0f;
+    }
+
+    public static float getToonSkinEmission() {
+        return provider != null ? provider.getToonSkinEmission() : 0.0f;
     }
 
     public static float getToonRimIntensity() {
@@ -126,12 +223,20 @@ public class ConfigManager {
         return provider != null ? provider.isPhysicsEnabled() : true;
     }
 
+    public static boolean isStagePhysicsResetOnFirstFrame() {
+        return provider != null && provider.isStagePhysicsResetOnFirstFrame();
+    }
+
     public static float getPhysicsGravityY() {
         return provider != null ? provider.getPhysicsGravityY() : -98.0f;
     }
 
     public static float getPhysicsFps() {
         return provider != null ? provider.getPhysicsFps() : 60.0f;
+    }
+
+    public static int getPhysicsSolverIterations() {
+        return provider != null ? provider.getPhysicsSolverIterations() : 10;
     }
 
     public static int getPhysicsMaxSubstepCount() {
@@ -162,6 +267,14 @@ public class ConfigManager {
         return provider != null ? provider.isPhysicsCollisionEnabled() : true;
     }
 
+    public static boolean isPhysicsAutoUpperBodyColliders() {
+        return provider != null ? provider.isPhysicsAutoUpperBodyColliders() : true;
+    }
+
+    public static boolean isPhysicsAutoLowerBodyColliders() {
+        return provider != null ? provider.isPhysicsAutoLowerBodyColliders() : true;
+    }
+
     public static PhysicsCollisionStabilityMode getPhysicsCollisionStabilityMode() {
         return provider != null
                 ? provider.getPhysicsCollisionStabilityMode()
@@ -169,7 +282,19 @@ public class ConfigManager {
     }
 
     public static float getPhysicsStaticColliderScale() {
-        return provider != null ? provider.getPhysicsStaticColliderScale() : 0.7f;
+        return provider != null ? provider.getPhysicsStaticColliderScale() : 0.8f;
+    }
+
+    public static boolean isPhysicsGroundCollisionEnabled() {
+        return provider != null ? provider.isPhysicsGroundCollisionEnabled() : true;
+    }
+
+    public static boolean isPhysicsBlockCollisionEnabled() {
+        return provider != null ? provider.isPhysicsBlockCollisionEnabled() : true;
+    }
+
+    public static boolean isPhysicsFootIkEnabled() {
+        return provider != null ? provider.isPhysicsFootIkEnabled() : true;
     }
 
     public static boolean isPhysicsDebugLog() {
@@ -208,12 +333,24 @@ public class ConfigManager {
         return provider != null ? provider.getAntiPeekHideAngle() : 10.0f;
     }
 
+    public static boolean isSwimmingPelvisVeilEnabled() {
+        return provider != null && provider.isSwimmingPelvisVeilEnabled();
+    }
+
+    public static boolean isElytraPelvisVeilEnabled() {
+        return provider != null && provider.isElytraPelvisVeilEnabled();
+    }
+
     public static int getTextureCacheBudgetMB() {
         return provider != null ? provider.getTextureCacheBudgetMB() : 256;
     }
 
     public static boolean isDebugHudEnabled() {
         return provider != null ? provider.isDebugHudEnabled() : false;
+    }
+
+    public static int getIssueDiagnosticFlags() {
+        return provider != null ? provider.getIssueDiagnosticFlags() : 0;
     }
 
     public static boolean isPaperDollEnabled() {
@@ -246,6 +383,10 @@ public class ConfigManager {
 
     public static boolean isPaperDollShowInScreens() {
         return provider != null ? provider.isPaperDollShowInScreens() : true;
+    }
+
+    public static PaperDollRefreshMode getPaperDollRefreshMode() {
+        return provider != null ? provider.getPaperDollRefreshMode() : PaperDollRefreshMode.FULL;
     }
 
     public static boolean isVREnabled() {

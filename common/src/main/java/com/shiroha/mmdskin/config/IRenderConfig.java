@@ -37,6 +37,13 @@ public interface IRenderConfig {
 
     default boolean isDebugHudEnabled() { return false; }
 
+    default boolean isDebugGpuLogEnabled() { return false; }
+
+    default boolean isDebugTransparencyStagesEnabled() { return false; }
+    default boolean isDebugTransparencyModelsEnabled() { return false; }
+
+    default int getIssueDiagnosticFlags() { return 0; }
+
     default int getTextureCacheBudgetMB() { return 256; }
 
     default boolean isAntiPeekModeEnabled() { return false; }
@@ -44,6 +51,10 @@ public interface IRenderConfig {
     default float getAntiPeekThresholdAngle() { return 25.0f; }
 
     default float getAntiPeekHideAngle() { return 10.0f; }
+
+    default boolean isSwimmingPelvisVeilEnabled() { return false; }
+
+    default boolean isElytraPelvisVeilEnabled() { return false; }
 
     default boolean isPaperDollEnabled() { return true; }
 
@@ -60,4 +71,5 @@ public interface IRenderConfig {
     default PaperDollRotationMode getPaperDollRotationMode() { return PaperDollRotationMode.FIXED; }
 
     default boolean isPaperDollShowInScreens() { return true; }
+    default PaperDollRefreshMode getPaperDollRefreshMode() { return PaperDollRefreshMode.FULL; }
 }

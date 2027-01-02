@@ -4,6 +4,9 @@ import com.shiroha.mmdskin.bridge.runtime.NativeAnimationPort;
 import com.shiroha.mmdskin.config.ModelAnimConfig;
 import com.shiroha.mmdskin.config.PathConstants;
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,6 +24,7 @@ public final class AnimationLibrary {
     private final NativeAnimationPort nativeAnimationPort;
     private final ModelInstance modelInstance;
     private final Map<String, Long> handlesByName = new ConcurrentHashMap<>();
+    private volatile boolean customSneak;
 
     public AnimationLibrary(ModelInstance modelInstance, NativeAnimationPort nativeAnimationPort) {
         this.modelInstance = modelInstance;
@@ -38,6 +42,13 @@ public final class AnimationLibrary {
     public void invalidate() {
         handlesByName.values().forEach(this::deleteHandle);
         handlesByName.clear();
+        customSneak = false;
+    }
+
+    boolean hasCustomSneak() {
+        // Resolve once through the normal lookup, including named takes inside FBX files.
+        return ModelAnimConfig.getMappedFile(modelInstance.modelDir(), "sneak") != null
+                || (animation("sneak") != 0L && customSneak);
     }
 
     public void dispose() {
@@ -46,6 +57,14 @@ public final class AnimationLibrary {
 
     private long loadAnimation(String animationName) {
         String modelDir = modelInstance.modelDir();
+        String base = switch (animationName) {
+            case "walk_cute", "walk_mature" -> "walk";
+            case "sprint_cute", "sprint_mature" -> "sprint";
+            case "sprintStop_cute", "sprintStop_mature" -> "sprintStop";
+            case "crouch_cute", "crouch_mature" -> "crouch";
+            case "crouch_walk_cute", "crouch_walk_mature" -> "crouch_walk";
+            default -> null;
+        };
         long animationHandle = 0L;
 
         if (modelDir != null) {
@@ -60,9 +79,21 @@ public final class AnimationLibrary {
         }
         if (animationHandle == 0L && modelDir != null) {
             animationHandle = tryLoadFromDirectory(modelDir, animationName);
+            // 仅有基础动作时，优先回退到同一模型的动作，避免把提包手势换成空手。
+            if (animationHandle == 0L && base != null && (hasFile(PathConstants.getModelAnimsDirByPath(modelDir), base)
+                    || hasFile(new File(modelDir), base))) {
+                return 0L;
+            }
         }
         if (animationHandle == 0L) {
             animationHandle = tryLoadFromDirectory(customAnimDir, animationName);
+            if (animationHandle == 0L && base != null && (hasFile(new File(customAnimDir), base)
+                    || replacedDefault(base))) {
+                return 0L;
+            }
+        }
+        if ("sneak".equals(animationName)) {
+            customSneak = animationHandle != 0L || replacedDefault("sneak");
         }
         if (animationHandle == 0L) {
             animationHandle = tryLoadFromDirectory(defaultAnimDir, animationName);
@@ -72,6 +103,29 @@ public final class AnimationLibrary {
             logger.warn("Animation not found: {}", animationName);
         }
         return animationHandle;
+    }
+
+    // Older installs may contain a hand-edited VMD in DefaultAnim. Check only
+    // on a cache miss, before choosing a newly bundled variant over that file.
+    private static boolean replacedDefault(String name) {
+        File file = new File(defaultAnimDir, name + ".vmd");
+        if (!file.isFile()) return false;
+        try (var stock = AnimationLibrary.class.getResourceAsStream("/assets/mmdskin/default_anim/" + file.getName())) {
+            if (stock == null) return true;
+            byte[] bytes = stock.readAllBytes();
+            return bytes.length != file.length() || !Arrays.equals(bytes, Files.readAllBytes(file.toPath()));
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
+    private static boolean hasFile(File dir, String name) {
+        for (String extension : ANIMATION_EXTENSIONS) {
+            if (new File(dir, name + extension).isFile()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private long tryLoadMapped(String modelDir, String mappedFile, String animationName) {

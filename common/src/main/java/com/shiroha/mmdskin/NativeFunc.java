@@ -36,11 +36,23 @@ public class NativeFunc {
 
     public native long LoadModelVRM(String filename, String dir, long layerCount);
 
+    public native long LoadModelGLTF(String filename, String dir, long layerCount);
+
     public native boolean IsVrmModel(long model);
 
     public native void DeleteModel(long model);
 
     public native void UpdateModel(long model, float deltaTime);
+
+    /** Optional v1 telemetry; 8 native-order longs, without retaining the direct buffer. */
+    public native boolean UpdateModelProfiled(long model, float deltaTime, boolean cpuSkinning, java.nio.ByteBuffer output);
+
+    /** 按次预算 ABI v1；能力不存在时保留旧入口。 */
+    public native long GetEvaluationCapabilities();
+
+    /** false 表示执行前拒绝；开始更新后不能返回 false 触发重跑。 */
+    public native boolean UpdateModelParallel(long model, float deltaTime, boolean cpuSkinning,
+                                              int threadBudget, boolean physicsParallel, ByteBuffer output);
 
     public native long GetVertexCount(long model);
 
@@ -49,6 +61,10 @@ public class NativeFunc {
     public native long GetNormals(long model);
 
     public native long GetUVs(long model);
+
+    public native long GetEdgeScales(long model);
+
+    public native int CopyEdgeScalesToBuffer(long model, ByteBuffer buffer, int vertexCount);
 
     public native long GetIndexElementSize(long model);
 
@@ -85,7 +101,10 @@ public class NativeFunc {
 
     public native long GetMaterialTextureAddFactor(long model, long pos);
 
-    public native int GetMaterialSpTextureMode(long model, long pos);
+    public int GetMaterialSpTextureMode(long model, long pos) {
+        GetInst(); // 先确保原生库已加载。
+        return com.shiroha.mmdskin.bridge.runtime.SphereMaterialNative.getMode(model, Math.toIntExact(pos));
+    }
 
     public native long GetMaterialSpTextureMulFactor(long model, long pos);
 
@@ -110,6 +129,9 @@ public class NativeFunc {
     public native void TransitionLayerTo(long model, long layer, long anim, float transitionTime);
 
     public native void SetLayerLoop(long model, long layer, boolean loop);
+
+    /** 设置动画层播放速度；舞台逐帧 seek 时使用 0，避免同帧再次按 elapsed 推进。 */
+    public native void SetLayerSpeed(long model, long layer, float speed);
 
     public native void SetLayerWeight(long model, long layer, float weight);
 
@@ -146,6 +168,7 @@ public class NativeFunc {
     public native boolean GetLastTaczArmDiagnostics(long model, float[] output);
 
     public native long LoadTexture(String filename);
+    public native long LoadTextureLimited(String filename, int pixelLimit);
 
     public native void DeleteTexture(long tex);
 
@@ -189,9 +212,32 @@ public class NativeFunc {
 
     public native void SetModelPositionAndYaw(long model, float posX, float posY, float posZ, float yaw);
 
+    public boolean SetPropPhysicsAttachment(long prop, long owner, ByteBuffer transform) {
+        return SetPropPhysicsAttachment(prop, owner, transform, 64);
+    }
+    public native boolean SetPropPhysicsAttachment(long prop, long owner, ByteBuffer transform, int byteLength);
+    /** Atomically replaces all parent matrices and switch windows; zero means success. */
+    public native int SetPropBindings(long model, int[] parentIndices, float[] matrices,
+                                      int[] windowIndices, float[] windows);
+    /** Fixed 192-byte (global/local/rest) packet; returns 3 matrices or a negative error code. */
+    public native int GetPropBonePosePacket(long model, int boneIndex, ByteBuffer matrices, int byteLength);
+    /**
+     * Atomically samples evaluated bone globals and raw/effective morph weights into a little-endian
+     * direct ByteBuffer without stepping physics. Returns bytes written or negative error code.
+     */
+    public native int CopyVfxPose(long model, int[] boneIndices, int[] rawMorphIndices,
+                                  int[] effectiveMorphIndices, ByteBuffer out, int byteLength);
+    public native boolean SetPropBoneParents(long model, int[] indices, float[] matrices);
+    /** 每骨骼两帧窗口：previous, next；索引对应模型骨骼。 */
+    public native boolean SetPropBoneWindows(long model, int[] indices, float[] windows);
+    public native boolean GetPropBonePose(long model, int boneIndex, ByteBuffer matrices);
+    public native boolean EvaluatePropPose(long model);
+
     public native void SetEyeAngle(long model, float eyeX, float eyeY);
 
     public native void SetEyeMaxAngle(long model, float maxAngle);
+
+    public native void SetTailPhysicsScale(long model, float blocksPerModelUnit);
 
     public native void SetTailPhysicsOptions(long model, boolean idleLift, boolean movementBoost);
 
@@ -278,6 +324,13 @@ public class NativeFunc {
     public native boolean IsGpuMorphInitialized(long model);
 
     public native int ApplyVpdMorph(long model, String filename);
+    public native long PrepareVpdPose(String filename);
+    public native int ApplyPreparedVpdPose(long model, long pose);
+    public native void DeletePreparedVpdPose(long pose);
+    public native void ClearVpdPose(long model);
+    public native boolean GetBoneMatByName(long model, long matrix, String boneName);
+    public native float GetCameraEndFrame(long animation);
+    public native float GetMotionEndFrame(long animation);
 
     public native boolean SetBoneOverride(long model, int boneIndex,
         float tx, float ty, float tz,
@@ -323,6 +376,23 @@ public class NativeFunc {
 
     public native int BatchGetSubMeshData(long model, java.nio.ByteBuffer buffer, boolean firstPersonView);
 
+    public native int GetLodLevelCount(long model);
+
+    public native int GetLodIndexCount(long model, int lodLevel);
+
+    public native int CopyLodIndicesToBuffer(long model, int lodLevel, java.nio.ByteBuffer buffer);
+
+    public native int GetLodActiveVertexCount(long model, int lodLevel);
+
+    public native int CopyLodActiveVerticesToBuffer(long model, int lodLevel, java.nio.ByteBuffer buffer);
+
+    public native int BatchGetSubMeshDataForLod(long model, java.nio.ByteBuffer buffer, int lodLevel, boolean firstPersonView);
+
+    public native void SetLodCacheDir(String dir);
+
+    /** 只读问题诊断快照；flags 的低三位选择类别，0x100 请求静态详情。 */
+    public native String GetIssueDebugDiagnostic(long model, int flags);
+
     public native void SetPhysicsConfig(
         boolean enabled,
         float gravityY,
@@ -337,6 +407,33 @@ public class NativeFunc {
         int collisionStabilityMode,
         float staticColliderScale,
         boolean debugLog
+    );
+
+    /** 修改补充刚体设置，并让已加载模型在下一帧重建物理。 */
+    public native void SetBodyColliderFillConfig(boolean upperEnabled, boolean lowerEnabled);
+
+    /** 配置环境地面碰撞、方块碰撞与台阶双足 IK 开关。 */
+    public native void SetEnvironmentCollisionConfig(
+        boolean groundEnabled,
+        boolean blockEnabled,
+        boolean footIkEnabled
+    );
+
+    /** 下发实体周边地面高度、双足支撑面高度与方块 AABB（DirectByteBuffer，最多 16 块）。 */
+    public native void SetModelLocomotion(long handle, int mode, boolean grounded, boolean terrain,
+                                long tick, long frame, int world, int blockX, int blockY, int blockZ, float yaw,
+                                float x, float y, float z, float entityX, float entityY, float entityZ, float dx, float dy, float dz,
+                                float scale, ByteBuffer surfaces, int count);
+
+    public native void SetModelEnvironmentColliders(
+        long modelHandle,
+        float groundY,
+        float modelScale,
+        boolean allowFootIk,
+        float leftFootSurfaceY,
+        float rightFootSurfaceY,
+        java.nio.ByteBuffer blockAabbs,
+        int blockCount
     );
 
     public native void SetFirstPersonMode(long model, boolean enabled);

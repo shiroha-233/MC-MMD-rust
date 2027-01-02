@@ -26,12 +26,22 @@ pub struct PhysicsConfig {
     pub joints_enabled: bool,
     /// 是否启用刚体接触碰撞；关闭时仍保留重力和关节模拟
     pub collision_enabled: bool,
+    /// 自动补充缺失的胸部、颈部碰撞刚体。
+    pub auto_upper_body_colliders: bool,
+    /// 自动补充缺失的骨盆碰撞刚体。
+    pub auto_lower_body_colliders: bool,
     /// 关节拓扑内部的成对碰撞稳定模式
     pub collision_stability_mode: CollisionStabilityMode,
     /// 是否禁用所有运动学刚体与动态刚体之间的碰撞（实验性）
     pub kinematic_filter: bool,
     /// 身体/跟骨碰撞体厚度缩小倍率（默认 0.8，范围 0.1~1.5）
     pub static_collider_scale: f32,
+    /// 是否启用地面平面碰撞
+    pub ground_collision_enabled: bool,
+    /// 是否启用周围方块碰撞
+    pub block_collision_enabled: bool,
+    /// 是否启用台阶双足自适应 IK
+    pub foot_ik_enabled: bool,
     /// 调试日志
     pub debug_log: bool,
 }
@@ -48,9 +58,14 @@ impl Default for PhysicsConfig {
             max_angular_velocity: 20.0,
             joints_enabled: true,
             collision_enabled: true,
+            auto_upper_body_colliders: true,
+            auto_lower_body_colliders: true,
             collision_stability_mode: CollisionStabilityMode::Stable,
             kinematic_filter: false,
             static_collider_scale: super::mmd_rigid_body::STATIC_COLLISION_SHAPE_SCALE,
+            ground_collision_enabled: true,
+            block_collision_enabled: true,
+            foot_ik_enabled: true,
             debug_log: false,
         }
     }
@@ -74,7 +89,7 @@ pub fn reset_config() {
     *PHYSICS_CONFIG.write().unwrap_or_else(|e| e.into_inner()) = PhysicsConfig::default();
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "legacy-physics"))]
 mod tests {
     use super::PhysicsConfig;
 

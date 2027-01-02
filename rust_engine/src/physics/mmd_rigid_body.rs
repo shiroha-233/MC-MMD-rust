@@ -87,9 +87,11 @@ pub fn body_collider_scale_flags(rigid_bodies: &[PmxRigidBody], joints: &[PmxJoi
 /// 也不能因此把身体碰撞体从 Stable/Relaxed 的兼容计划中删除。
 /// 蝶律 #25 下半身这类髋部体积常同时是裙摆根关节父刚体，必须保留接触资格；
 /// 仅排除专门用来挂关节的小球锚点。
+#[cfg(feature = "legacy-physics")]
 pub(super) fn garment_contact_body_flags(
     rigid_bodies: &[PmxRigidBody],
     joints: &[PmxJoint],
+    bone_names: &[String],
 ) -> Vec<bool> {
     let has_garment = rigid_bodies
         .iter()
@@ -102,9 +104,46 @@ pub(super) fn garment_contact_body_flags(
                 && body.mode == RigidBodyMode::Static
                 && is_lower_body_collider(body)
                 && is_pelvis_or_thigh_collider(body)
+                && garment_body_bone_is_compatible(body, bone_names)
                 && !is_dedicated_kinematic_stub(index, rigid_bodies, joints)
         })
         .collect()
+}
+
+/// 刚体名可能误称下半身；已知上身骨不能触发额外裙摆碰撞。
+#[cfg(feature = "legacy-physics")]
+fn garment_body_bone_is_compatible(body: &PmxRigidBody, bone_names: &[String]) -> bool {
+    if bone_names.is_empty() {
+        return true; // 无骨骼元数据的低级调用保留原分类。
+    }
+    let Some(name) = usize::try_from(body.bone_index)
+        .ok()
+        .and_then(|index| bone_names.get(index))
+    else {
+        return false;
+    };
+    // 不认识的有效骨名沿用原刚体分类，避免丢掉自定义骨盆支持。
+    let name = name.to_lowercase();
+    !has_non_skirt_local_semantics(&name)
+        && ![
+            "上半身",
+            "上体",
+            "upperbody",
+            "upper_body",
+            "spine",
+            "torso",
+            "頭",
+            "头",
+            "head",
+            "首",
+            "颈",
+            "頸",
+            "neck",
+            "肩",
+            "shoulder",
+        ]
+        .iter()
+        .any(|part| name.contains(part))
 }
 
 pub(super) fn is_lower_body_collider(body: &PmxRigidBody) -> bool {
@@ -193,6 +232,12 @@ fn collides_with_skirt_dynamic_body(body: &PmxRigidBody, rigid_bodies: &[PmxRigi
 }
 
 pub(super) fn is_skirt_or_lower_garment(body: &PmxRigidBody) -> bool {
+    !is_tail_dynamic_part(body)
+        && !has_non_skirt_local_semantics(&body.local_name.to_lowercase())
+        && (is_garment_name(&body.local_name) || is_garment_name(&body.universal_name))
+}
+
+pub(super) fn is_garment_name(name: &str) -> bool {
     const PART_NAMES: &[&str] = &[
         "裙",
         "スカート",
@@ -203,8 +248,12 @@ pub(super) fn is_skirt_or_lower_garment(body: &PmxRigidBody) -> bool {
         "裾",
         "摆",
         "衣摆",
+        "衣擺",
         "后摆",
+        "後擺",
         "下摆",
+        "下擺",
+        "下襬",
         "风衣",
         "外套",
         "コート",
@@ -214,14 +263,8 @@ pub(super) fn is_skirt_or_lower_garment(body: &PmxRigidBody) -> bool {
         "燕尾",
         "flap",
     ];
-    let local = body.local_name.to_lowercase();
-    let universal = body.universal_name.to_lowercase();
-    // 尾巴具有独立动态特性，必须排除在裙摆下装分类之外
-    if is_tail_dynamic_part(body) || has_non_skirt_local_semantics(&local) {
-        return false;
-    }
-    PART_NAMES.iter().any(|part| local.contains(part))
-        || PART_NAMES.iter().any(|part| universal.contains(part))
+    let lower = name.to_ascii_lowercase();
+    PART_NAMES.iter().any(|part| lower.contains(part))
 }
 
 pub(super) fn has_non_skirt_local_semantics(name: &str) -> bool {
@@ -292,7 +335,7 @@ pub(super) fn is_tail_dynamic_part(body: &PmxRigidBody) -> bool {
     )
 }
 
-pub(super) fn classify_tail_dynamic(dynamic: bool, names: [&str; 3]) -> bool {
+pub(crate) fn classify_tail_dynamic(dynamic: bool, names: [&str; 3]) -> bool {
     if !dynamic {
         return false;
     }
@@ -353,6 +396,7 @@ fn collision_pair_is_enabled(a: &PmxRigidBody, b: &PmxRigidBody) -> bool {
     (a_mask & (1u16 << b.group.min(15))) != 0 && (b_mask & (1u16 << a.group.min(15))) != 0
 }
 
+#[cfg(feature = "legacy-physics")]
 fn is_dedicated_kinematic_stub(
     body_index: usize,
     rigid_bodies: &[PmxRigidBody],
@@ -363,6 +407,7 @@ fn is_dedicated_kinematic_stub(
     })
 }
 
+#[cfg(feature = "legacy-physics")]
 fn is_kinematic_joint_stub(body: &PmxRigidBody) -> bool {
     // 关节锚点球通常半径小于身体壳；髋部胶囊和 Oguri pelvis 球不能当 stub。
     matches!(body.shape, RigidBodyShape::Sphere) && body.size[0] < 0.45
@@ -409,13 +454,33 @@ impl From<RigidBodyMode> for PhysicsMode {
         match mode {
             RigidBodyMode::Static => PhysicsMode::FollowBone,
             RigidBodyMode::Dynamic => PhysicsMode::Physics,
-            RigidBodyMode::DynamicWithBonePosition => PhysicsMode::PhysicsWithBone,
+            RigidBodyMode::DynamicWithBonePosition => {
+                if cfg!(feature = "legacy-physics") || cfg!(feature = "upstream-native-mode2") {
+                    PhysicsMode::PhysicsWithBone
+                } else {
+                    PhysicsMode::Physics
+                }
+            },
         }
     }
 }
 
 /// MMD 刚体数据（移植自 babylon-mmd MmdRigidBodyData）
 ///
+/// Bullet3 `applyDamping` computes `v *= pow(1 - damping, dt)`.
+/// When a PMX rigid body authors `damping >= 1.0`, `pow(0, dt) == 0` wipes gravity every substep
+/// and freezes the body in midair. Clamp strictly below 1.0 to preserve silky heavy damping.
+const MAX_RIGID_BODY_DAMPING: f32 = 0.995;
+
+#[inline]
+pub(crate) fn sanitize_rigid_body_damping(damping: f32) -> f32 {
+    if damping.is_finite() {
+        damping.clamp(0.0, MAX_RIGID_BODY_DAMPING)
+    } else {
+        0.0
+    }
+}
+
 /// # Drop 顺序安全
 /// `bullet_body` 必须声明在 `bullet_shape` 之前，Rust 按字段声明顺序 drop，
 /// 确保刚体先于碰撞形状释放（刚体内部引用了形状指针）。
@@ -450,6 +515,9 @@ pub struct MmdRigidBodyData {
     pub decoded_rotation: [f32; 3],
     /// 实际送入 Bullet 的形状尺寸。
     pub shape_size: [f32; 3],
+    pub raw_shape_size: [f32; 3],
+    pub raw_shape_name: &'static str,
+    pub proxy_source: &'static str,
     /// 便于 JNI 日志稳定输出的形状名称。
     pub shape_name: &'static str,
     /// 形状在局部空间中的保守半尺寸，供构建期初始穿插检测使用。
@@ -509,6 +577,9 @@ impl MmdRigidBodyData {
             raw_rotation: pmx_rb.rotation,
             decoded_rotation,
             shape_size,
+            raw_shape_size: pmx_rb.size,
+            raw_shape_name: rigid_body_shape_name(pmx_rb.shape),
+            proxy_source: "pmx",
             shape_name: rigid_body_shape_name(pmx_rb.shape),
             collision_half_extents: collision_half_extents(pmx_rb.shape, shape_size),
             bullet_body: None,
@@ -545,8 +616,8 @@ impl MmdRigidBodyData {
 
         let info = RigidBodyInfo {
             mass: pmx_rb.mass,
-            linear_damping: pmx_rb.move_attenuation,
-            angular_damping: pmx_rb.rotation_attenuation,
+            linear_damping: sanitize_rigid_body_damping(pmx_rb.move_attenuation),
+            angular_damping: sanitize_rigid_body_damping(pmx_rb.rotation_attenuation),
             friction: pmx_rb.friction,
             restitution: pmx_rb.repulsion,
             additional_damping: true,
@@ -632,15 +703,13 @@ fn normalize_rigid_body_rotation(rotation: [f32; 3]) -> [f32; 3] {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "legacy-physics"))]
 mod tests {
     use super::{
-        body_collider_scale_flags, collision_half_extents, effective_collision_shape_size,
-        effective_collision_shape_size_with_static_scale, garment_contact_body_flags,
-        is_dynamic_chain_anchor, normalize_rigid_body_rotation, pmx_collision_mask,
-        rigid_body_rotation,
+        effective_collision_shape_size, garment_contact_body_flags, is_dynamic_chain_anchor,
+        pmx_collision_mask, rigid_body_rotation,
     };
-    use glam::{Mat4, Quat, Vec3};
+    use glam::Quat;
     use mmd::pmx::joint::{Joint, JointType};
     use mmd::pmx::rigid_body::{RigidBody, RigidBodyMode, RigidBodyShape};
 
@@ -649,8 +718,6 @@ mod tests {
         assert_eq!(pmx_collision_mask(0x0000), 0x0000);
     }
 
-
-
     #[test]
     fn rigid_body_rotation_matches_pmx_yxz_composition() {
         let [x, y, z] = [0.31, -0.47, 0.83];
@@ -658,9 +725,6 @@ mod tests {
             Quat::from_rotation_y(y) * Quat::from_rotation_x(x) * Quat::from_rotation_z(z);
         assert!(rigid_body_rotation([x, y, z]).abs_diff_eq(expected, 1e-6));
     }
-
-
-
 
     fn test_rigid_body(shape: RigidBodyShape, size: [f32; 3]) -> RigidBody {
         RigidBody {
@@ -682,8 +746,6 @@ mod tests {
         }
     }
 
-
-
     #[test]
     fn static_capsule_only_shrinks_collision_radius() {
         let mut body = test_rigid_body(RigidBodyShape::Capsule, [1.0, 4.0, 0.0]);
@@ -693,11 +755,6 @@ mod tests {
             [super::STATIC_COLLISION_SHAPE_SCALE, 4.0, 0.0]
         );
     }
-
-
-
-
-
 
     #[test]
     fn garment_contact_body_is_eligible_even_when_pmx_mask_omits_skirt() {
@@ -713,7 +770,7 @@ mod tests {
         skirt.un_collision_group_flag = 0x0000;
 
         let bodies = vec![collider, skirt];
-        let flags = garment_contact_body_flags(&bodies, &[]);
+        let flags = garment_contact_body_flags(&bodies, &[], &[]);
         assert_eq!(flags, [true, false]);
     }
 
@@ -744,7 +801,10 @@ mod tests {
             rotation_spring: [0.0; 3],
         };
 
-        assert_eq!(garment_contact_body_flags(&[collider, skirt], &[joint]), [true, false]);
+        assert_eq!(
+            garment_contact_body_flags(&[collider, skirt], &[joint], &[]),
+            [true, false]
+        );
     }
 
     #[test]
@@ -779,13 +839,60 @@ mod tests {
             rotation_spring: [0.0; 3],
         };
         let bodies = vec![collider, anchor, skirt];
-        assert!(is_dynamic_chain_anchor(1, &bodies, std::slice::from_ref(&joint)));
+        assert!(is_dynamic_chain_anchor(
+            1,
+            &bodies,
+            std::slice::from_ref(&joint)
+        ));
         assert_eq!(
-            garment_contact_body_flags(&bodies, std::slice::from_ref(&joint)),
+            garment_contact_body_flags(&bodies, std::slice::from_ref(&joint), &[]),
             [true, false, false]
         );
     }
 
+    #[test]
+    fn traditional_chinese_garments_use_current_classifier() {
+        for name in ["下擺_1_2", "衣擺_1_2", "後擺_1_2", "下襬_1_2"] {
+            let mut body = test_rigid_body(RigidBodyShape::Sphere, [0.1, 0.0, 0.0]);
+            body.local_name = name.to_owned();
+            body.mode = RigidBodyMode::DynamicWithBonePosition;
+            assert!(super::is_skirt_or_lower_garment(&body), "{name}");
 
+            body.universal_name = std::mem::take(&mut body.local_name);
+            assert!(super::is_skirt_or_lower_garment(&body), "{name} alias");
+        }
+    }
 
+    #[test]
+    fn unity_damping_rigid_body_still_falls_under_gravity() {
+        assert_eq!(super::sanitize_rigid_body_damping(1.0), super::MAX_RIGID_BODY_DAMPING);
+        assert_eq!(super::sanitize_rigid_body_damping(1.5), super::MAX_RIGID_BODY_DAMPING);
+        assert_eq!(super::sanitize_rigid_body_damping(-0.2), 0.0);
+        assert_eq!(super::sanitize_rigid_body_damping(f32::NAN), 0.0);
+        assert_eq!(super::sanitize_rigid_body_damping(0.92), 0.92);
+
+        let mut pmx_rb = test_rigid_body(RigidBodyShape::Sphere, [0.3, 0.0, 0.0]);
+        pmx_rb.local_name = "左袖2-6".to_owned();
+        pmx_rb.mode = RigidBodyMode::Dynamic;
+        pmx_rb.mass = 0.10;
+        pmx_rb.move_attenuation = 1.0;
+        pmx_rb.rotation_attenuation = 1.0;
+
+        let rb_data = super::MmdRigidBodyData::from_pmx(&pmx_rb, None, pmx_rb.size);
+        let shape = super::MmdRigidBodyData::create_shape(&pmx_rb, rb_data.shape_size).unwrap();
+        let body = rb_data.create_rigid_body(&pmx_rb, &shape).unwrap();
+
+        let world = crate::physics::bullet_ffi::BulletWorld::new(0.0, -98.0, 0.0)
+            .expect("create bullet world");
+        world.add_rigid_body(&body, 1, 0xFFFF);
+        for _ in 0..30 {
+            world.step(1.0 / 60.0, 1, 1.0 / 60.0);
+        }
+        let y = body.get_transform().w_axis.y;
+        world.remove_rigid_body(&body);
+        assert!(
+            y < -1.0,
+            "dynamic rigid body with PMX damping=1.0 should fall under gravity instead of freezing, got y={y:.4}"
+        );
+    }
 }

@@ -16,9 +16,24 @@ public class ModelConfigManager {
     private static final String MODEL_CONFIGS_DIR = "model_configs";
 
     private static final ConcurrentHashMap<String, ModelConfigData> cache = new ConcurrentHashMap<>();
+    private static final ModelConfigData EMPTY_DEFAULT = new ModelConfigData();
 
     private ModelConfigManager() {
 
+    }
+
+    /** 只读缓存访问，调用方不得修改返回对象。 */
+    public static ModelConfigData peekConfig(String modelName) {
+        if (modelName == null || modelName.isEmpty()
+                || modelName.equals(UIConstants.DEFAULT_MODEL_NAME)) {
+            return EMPTY_DEFAULT;
+        }
+        return cache.computeIfAbsent(modelName, name -> {
+            File configFile = getConfigFile(name);
+            ModelConfigData config = ModelConfigData.load(configFile).normalizedCopy();
+            logger.debug("加载模型配置: {} (眼球角度: {})", name, config.eyeMaxAngle);
+            return config;
+        });
     }
 
     public static ModelConfigData getConfig(String modelName) {
@@ -26,14 +41,7 @@ public class ModelConfigManager {
                 || modelName.equals(UIConstants.DEFAULT_MODEL_NAME)) {
             return new ModelConfigData();
         }
-
-        ModelConfigData cachedConfig = cache.computeIfAbsent(modelName, name -> {
-            File configFile = getConfigFile(name);
-            ModelConfigData config = ModelConfigData.load(configFile).normalizedCopy();
-            logger.debug("加载模型配置: {} (眼球角度: {})", name, config.eyeMaxAngle);
-            return config;
-        });
-        return cachedConfig.copy();
+        return peekConfig(modelName).copy();
     }
 
     public static void saveConfig(String modelName, ModelConfigData config) {

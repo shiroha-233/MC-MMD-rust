@@ -16,13 +16,14 @@ import com.shiroha.mmdskin.player.render.PaperDollRenderScope;
 import com.shiroha.mmdskin.player.render.PlayerRenderHelper;
 import com.shiroha.mmdskin.render.bootstrap.ClientRenderRuntime;
 import com.shiroha.mmdskin.render.scene.RenderScene;
+import com.shiroha.mmdskin.render.backend.BaseModelInstance;
+import com.shiroha.mmdskin.render.pipeline.RenderPerformanceProfiler;
 import com.shiroha.mmdskin.ui.config.ModelSelectorConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
-import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.util.Mth;
@@ -31,13 +32,27 @@ import org.joml.Vector3f;
 import org.lwjgl.opengl.GL11;
 
 /**
- * 文件职责：管理并执行屏幕角落纸娃娃（Paperdoll）的 3D 模型渲染。
+ * 文件职责：管理并执行屏幕角落纸娃娃（Paperdoll）的 3D 模型渲染 (Minecraft 1.21.1 适配)。
  */
 public final class PaperDollRenderer {
 
     /** 动作触发后的延迟隐藏缓冲时间（毫秒），避免动作停顿瞬间频繁闪烁 */
     private static final long ACTION_HOLD_TIME_MS = 1200L;
     private static long lastActionTimeMs = 0L;
+    private static final PaperDollFrameCache FRAME_CACHE = new PaperDollFrameCache();
+
+    private record CacheKey(Object player, Object model, Object screen, int guiWidth, int guiHeight,
+                            double guiScale, Object position, int offsetX, int offsetY, float scale,
+                            Object rotation, boolean toon, boolean outline, float heldItemScale,
+                            Object effectKey) { }
+
+    public static void releaseCache() { FRAME_CACHE.close(); }
+
+    /** Platform tick also handles leaving a world, where the HUD callback may stop entirely. */
+    public static void tickCache() {
+        if (Minecraft.getInstance().player == null || !ConfigManager.isPaperDollEnabled()
+                || ConfigManager.getPaperDollRefreshMode().framesPerSecond == 0) releaseCache();
+    }
 
     private PaperDollRenderer() {
     }
@@ -51,6 +66,7 @@ public final class PaperDollRenderer {
     public static void renderHud(GuiGraphics guiGraphics, float tickDelta) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.options.hideGui) {
+            FRAME_CACHE.invalidate();
             return;
         }
         // 如果当前打开了其他界面，由 Screen 阶段接管渲染，避免重复绘制
@@ -63,6 +79,7 @@ public final class PaperDollRenderer {
         }
 
         if (!shouldDisplay(mc.player)) {
+            FRAME_CACHE.invalidate();
             return;
         }
 
@@ -127,21 +144,56 @@ public final class PaperDollRenderer {
      * 核心渲染管线：构建变换矩阵与渲染状态并分发绘制。
      */
     private static void renderPaperDoll(GuiGraphics guiGraphics, LocalPlayer player, float tickDelta) {
-        String modelName = ModelSelectorConfig.getInstance().getPlayerModelByUuidOrName(player.getUUID(), player.getName().getString());
+        String modelName = ModelSelectorConfig.getInstance().getPlayerModelByUuidOrName(
+                player.getUUID(), player.getName().getString());
         if (modelName == null || modelName.isEmpty() || UIConstants.DEFAULT_MODEL_NAME.equals(modelName)) {
+            FRAME_CACHE.invalidate();
             // 如果未配置 MMD 模型，调用原版实体预览回退绘制
             renderVanillaFallback(guiGraphics, player);
             return;
         }
 
-        ModelRequestKey requestKey = ModelRequestKey.paperDoll(player, modelName);
-        ManagedModel modelData = ClientRenderRuntime.get().modelRepository().acquire(requestKey);
+        var repository = ClientRenderRuntime.get().modelRepository();
+        ManagedModel source = repository.peek(ModelRequestKey.player(player, modelName));
+        BaseModelInstance sharedPose = source != null && source.modelInstance() instanceof BaseModelInstance instance
+                && instance.canReuseForPaperDoll(player) ? instance : null;
+        ManagedModel modelData = sharedPose != null ? source
+                : repository.acquire(ModelRequestKey.paperDoll(player, modelName));
         if (modelData == null || modelData.modelInstance() == null) {
+            FRAME_CACHE.invalidate();
             // 模型未加载完成前回退到原版绘制
             renderVanillaFallback(guiGraphics, player);
             return;
         }
 
+        int fps = ConfigManager.getPaperDollRefreshMode().framesPerSecond;
+        // GUI Toon owns its shader and depth; the cache still checks the actual host target.
+        var fxRuntime = com.shiroha.mmdskin.render.effectpack.EffectPackRuntime.get();
+        boolean cacheWithShaders = (ConfigManager.isToonRenderingEnabled()
+                || fxRuntime.willRequireToon(RenderScene.PAPERDOLL, modelName))
+                && !"false".equalsIgnoreCase(System.getProperty("mmdskin.paperDollIrisCache"));
+        if (fps > 0 && player.getMainHandItem().isEmpty() && player.getOffhandItem().isEmpty()
+                && (!com.shiroha.mmdskin.compat.iris.IrisCompat.isIrisShaderActive() || cacheWithShaders)) {
+            // Finish previously queued HUD work before changing the framebuffer.
+            guiGraphics.flush();
+            Minecraft mc = Minecraft.getInstance();
+            var key = new CacheKey(player, modelData.modelInstance(), mc.screen,
+                    guiGraphics.guiWidth(), guiGraphics.guiHeight(), mc.getWindow().getGuiScale(),
+                    ConfigManager.getPaperDollPosition(), ConfigManager.getPaperDollOffsetX(),
+                    ConfigManager.getPaperDollOffsetY(), ConfigManager.getPaperDollScale(),
+                    ConfigManager.getPaperDollRotationMode(), ConfigManager.isToonRenderingEnabled(),
+                    ConfigManager.isToonOutlineEnabled(), ModelConfigManager.peekConfig(modelName).heldItemScale,
+                    fxRuntime.paperDollCacheKey(modelName));
+            if (FRAME_CACHE.render(key, fps, System.nanoTime(),
+                    () -> renderPrepared(guiGraphics, player, tickDelta, modelName, modelData, sharedPose))) return;
+        } else {
+            FRAME_CACHE.close();
+        }
+        renderPrepared(guiGraphics, player, tickDelta, modelName, modelData, sharedPose);
+    }
+
+    private static void renderPrepared(GuiGraphics guiGraphics, LocalPlayer player, float tickDelta,
+                                       String modelName, ManagedModel modelData, BaseModelInstance sharedPose) {
         int screenWidth = guiGraphics.guiWidth();
         int screenHeight = guiGraphics.guiHeight();
         float posX;
@@ -173,6 +225,7 @@ public final class PaperDollRenderer {
             }
         }
 
+        // 1.20.1 沿用 RenderSystem 全局模型视图栈
         PoseStack modelViewStack = RenderSystem.getModelViewStack();
         modelViewStack.pushPose();
         modelViewStack.translate(posX, posY, 50.0f);
@@ -180,19 +233,9 @@ public final class PaperDollRenderer {
         float scale = ConfigManager.getPaperDollScale();
         modelViewStack.scale(scale, scale, -scale);
 
-        Quaternionf rotation = new Quaternionf().rotateZ((float) Math.PI);
-        if (ConfigManager.getPaperDollRotationMode() == PaperDollRotationMode.FIXED) {
-            // 面对镜头，经典微侧身 20 度
-            rotation.mul(new Quaternionf().rotateY((180.0f + 20.0f) * ((float) Math.PI / 180F)));
-            rotation.mul(new Quaternionf().rotateX(5.0f * ((float) Math.PI / 180F)));
-        } else {
-            // 跟随玩家身体与视角转动（面对镜头为基准）
-            float bodyYaw = Mth.rotLerp(tickDelta, player.yBodyRotO, player.yBodyRot);
-            float pitch = -player.getXRot();
-            rotation.mul(new Quaternionf().rotateY((180.0f - bodyYaw) * ((float) Math.PI / 180F)));
-            rotation.mul(new Quaternionf().rotateX(pitch * ((float) Math.PI / 180F)));
-        }
-        modelViewStack.mulPose(rotation);
+        // 仅设置整体显示朝向；头眼、动作和物理沿用世界姿态。
+        modelViewStack.mulPose(PaperDollDisplayTransform.rotation(ConfigManager.getPaperDollRotationMode(),
+                Mth.rotLerp(tickDelta, player.yBodyRotO, player.yBodyRot), player.getXRot(), new Quaternionf()));
         RenderSystem.applyModelViewMatrix();
 
         PaperDollRenderScope.enter();
@@ -216,10 +259,11 @@ public final class PaperDollRenderer {
             int packedLight = 0xF000F0;
             float[] size = PlayerRenderHelper.getModelSize(modelData);
 
-            // 纸娃娃拥有独立的 ManagedModel 实例，在此独立推进自身的动画状态
-            AnimationStateManager.updateAnimationState(player, modelData);
-
-            modelData.modelInstance().render(
+            if (sharedPose != null) {
+                sharedPose.renderPaperDollPose(player, modelViewStack, packedLight);
+            } else {
+                AnimationStateManager.updateAnimationState(player, modelData);
+                modelData.modelInstance().render(
                     player,
                     0.0f,
                     0.0f,
@@ -228,9 +272,11 @@ public final class PaperDollRenderer {
                     modelViewStack,
                     packedLight,
                     RenderScene.PAPERDOLL
-            );
+                );
+            }
 
-            float heldItemScale = ModelConfigManager.getConfig(modelName).heldItemScale;
+            float heldItemScale = ModelConfigManager.peekConfig(modelName).heldItemScale;
+            long itemTimer = RenderPerformanceProfiler.get().startTimer();
             ItemRenderHelper.renderItems(
                     player,
                     modelData,
@@ -241,8 +287,10 @@ public final class PaperDollRenderer {
                     tickDelta,
                     size[0]
             );
-
+            RenderPerformanceProfiler.get().endTimer("paperDoll.items", itemTimer);
+            long flushTimer = RenderPerformanceProfiler.get().startTimer();
             guiGraphics.flush();
+            RenderPerformanceProfiler.get().endTimer("paperDoll.flush", flushTimer);
         } finally {
             if (lightLayerTurnedOn && mc.gameRenderer != null && mc.gameRenderer.lightTexture() != null) {
                 mc.gameRenderer.lightTexture().turnOffLightLayer();
@@ -257,37 +305,37 @@ public final class PaperDollRenderer {
     }
 
     /**
-     * 当玩家未配置 MMD 模型或模型加载中时，回退到原版 3D 实体渲染。
+     * 当玩家未配置 MMD 模型或模型加载中时，回退到原版 3D 实体渲染 (1.21.1 签名适配)。
      */
     private static void renderVanillaFallback(GuiGraphics guiGraphics, LocalPlayer player) {
         int screenWidth = guiGraphics.guiWidth();
         int screenHeight = guiGraphics.guiHeight();
-        int posX;
-        int posY;
-        int margin = 20;
+        float posX;
+        float posY;
+        float margin = 20.0f;
         int offsetX = ConfigManager.getPaperDollOffsetX();
         int offsetY = ConfigManager.getPaperDollOffsetY();
 
         switch (ConfigManager.getPaperDollPosition()) {
             case TOP_RIGHT -> {
                 posX = screenWidth - margin - offsetX;
-                posY = margin + 55 + offsetY;
+                posY = margin + 55.0f + offsetY;
             }
             case BOTTOM_LEFT -> {
                 posX = margin + offsetX;
-                posY = screenHeight - margin - 20 - offsetY;
+                posY = screenHeight - margin - 20.0f - offsetY;
             }
             case BOTTOM_RIGHT -> {
                 posX = screenWidth - margin - offsetX;
-                posY = screenHeight - margin - 20 - offsetY;
+                posY = screenHeight - margin - 20.0f - offsetY;
             }
             case TOP_LEFT -> {
                 posX = margin + offsetX;
-                posY = margin + 55 + offsetY;
+                posY = margin + 55.0f + offsetY;
             }
             default -> {
                 posX = margin + offsetX;
-                posY = margin + 55 + offsetY;
+                posY = margin + 55.0f + offsetY;
             }
         }
 
@@ -308,8 +356,8 @@ public final class PaperDollRenderer {
         try {
             InventoryScreen.renderEntityInInventory(
                     guiGraphics,
-                    posX,
-                    posY,
+                    (int) posX,
+                    (int) posY,
                     (int) ConfigManager.getPaperDollScale(),
                     bodyPose,
                     cameraOrientation,

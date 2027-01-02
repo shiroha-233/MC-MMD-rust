@@ -1,6 +1,12 @@
 package com.shiroha.mmdskin.asset.catalog;
 
 import com.shiroha.mmdskin.config.PathConstants;
+import com.shiroha.mmdskin.config.ModelConfigData;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.concurrent.ConcurrentHashMap;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -15,6 +21,8 @@ public class ModelCatalogEntry {
 
     private record CacheSnapshot(List<ModelCatalogEntry> models, long timestamp) {}
     private static volatile CacheSnapshot cache = null;
+    private record PmxSnapshot(List<String> files, long timestamp) {}
+    private static final ConcurrentHashMap<String, PmxSnapshot> PMX_FILES = new ConcurrentHashMap<>();
     private static final long CACHE_TTL = 5000;
 
     private final String folderName;
@@ -23,15 +31,21 @@ public class ModelCatalogEntry {
     private final String modelFileName;
     private final boolean isPMD;
     private final boolean isVRM;
+    private final boolean isGLTF;
     private final long fileSize;
 
     public ModelCatalogEntry(String folderName, String folderPath, String modelFilePath, String modelFileName, boolean isPMD, boolean isVRM, long fileSize) {
+        this(folderName, folderPath, modelFilePath, modelFileName, isPMD, isVRM, false, fileSize);
+    }
+
+    public ModelCatalogEntry(String folderName, String folderPath, String modelFilePath, String modelFileName, boolean isPMD, boolean isVRM, boolean isGLTF, long fileSize) {
         this.folderName = folderName;
         this.folderPath = folderPath;
         this.modelFilePath = modelFilePath;
         this.modelFileName = modelFileName;
         this.isPMD = isPMD;
         this.isVRM = isVRM;
+        this.isGLTF = isGLTF;
         this.fileSize = fileSize;
     }
 
@@ -42,6 +56,7 @@ public class ModelCatalogEntry {
     public String getModelFileName() { return modelFileName; }
     public boolean isPMD() { return isPMD; }
     public boolean isVRM() { return isVRM; }
+    public boolean isGLTF() { return isGLTF; }
     public long getFileSize() { return fileSize; }
     public String getCatalogKey() { return folderName; }
 
@@ -56,6 +71,9 @@ public class ModelCatalogEntry {
     }
 
     public String getFormatDescription() {
+        if (isGLTF) {
+            return modelFileName != null && modelFileName.toLowerCase().endsWith(".glb") ? "GLB" : "GLTF";
+        }
         if (isVRM) return "VRM";
         return isPMD ? "PMD" : "PMX";
     }
@@ -95,12 +113,58 @@ public class ModelCatalogEntry {
 
     public static void invalidateCache() {
         cache = null;
+        PMX_FILES.clear();
     }
 
-    private static ModelCatalogEntry scanModelFolder(File modelDir) {
+    /** Only regular PMX files directly inside the selected model directory are eligible. */
+    public static List<String> listPmxFiles(String folderName) {
+        ModelCatalogEntry entry = findByFolderName(folderName);
+        if (entry == null) return List.of();
+        long now = System.currentTimeMillis();
+        PmxSnapshot cached = PMX_FILES.get(folderName);
+        if (cached != null && now - cached.timestamp() < CACHE_TTL) return cached.files();
+        List<String> files = listPmxFiles(new File(entry.getFolderPath()));
+        PMX_FILES.put(folderName, new PmxSnapshot(files, now));
+        return files;
+    }
+
+    static List<String> listPmxFiles(File folder) {
+        if (folder == null || !folder.isDirectory()) return List.of();
+        File[] files = folder.listFiles(f -> f.isFile()
+                && Files.isRegularFile(f.toPath(), LinkOption.NOFOLLOW_LINKS)
+                && !ModelConfigData.normalizePmxFileName(f.getName()).isEmpty());
+        if (files == null) return List.of();
+        Arrays.sort(files, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
+        return Arrays.stream(files).map(File::getName).toList();
+    }
+
+    static File resolvePmxFile(File folder, String fileName) {
+        if (folder == null || ModelConfigData.normalizePmxFileName(fileName).isEmpty()) return null;
+        File candidate = new File(folder, fileName);
+        return candidate.getParentFile().equals(folder)
+                && Files.isRegularFile(candidate.toPath(), LinkOption.NOFOLLOW_LINKS) ? candidate : null;
+    }
+
+    /** Override the file without changing the folder-based model identity. */
+    public static ModelCatalogEntry resolveModelFile(String folderName, String heldVariant) {
+        ModelCatalogEntry base = findByFolderName(folderName);
+        if (base == null) return null;
+        String choice = heldVariant;
+        if (choice == null || choice.isEmpty()) {
+            choice = com.shiroha.mmdskin.config.ModelConfigManager.getConfig(folderName).mainPmxFile;
+        }
+        File selected = resolvePmxFile(new File(base.folderPath), choice);
+        if (selected == null) return heldVariant != null && !heldVariant.isEmpty() ? null : base;
+        return new ModelCatalogEntry(folderName, base.folderPath, selected.getAbsolutePath(),
+                selected.getName(), false, false, selected.length());
+    }
+
+    static ModelCatalogEntry scanModelFolder(File modelDir) {
         FileFilter pmxFilter = file -> file.isFile() && file.getName().toLowerCase().endsWith(".pmx");
         FileFilter pmdFilter = file -> file.isFile() && file.getName().toLowerCase().endsWith(".pmd");
         FileFilter vrmFilter = file -> file.isFile() && file.getName().toLowerCase().endsWith(".vrm");
+        FileFilter glbFilter = file -> file.isFile() && file.getName().toLowerCase().endsWith(".glb");
+        FileFilter gltfFilter = file -> file.isFile() && file.getName().toLowerCase().endsWith(".gltf");
 
         File[] pmxFiles = modelDir.listFiles(pmxFilter);
         if (pmxFiles != null && pmxFiles.length > 0) {
@@ -120,7 +184,21 @@ public class ModelCatalogEntry {
         if (vrmFiles != null && vrmFiles.length > 0) {
             File selected = findPreferredModel(vrmFiles);
             return new ModelCatalogEntry(modelDir.getName(), modelDir.getAbsolutePath(),
-                    selected.getAbsolutePath(), selected.getName(), false, true, selected.length());
+                    selected.getAbsolutePath(), selected.getName(), false, true, false, selected.length());
+        }
+
+        File[] glbFiles = modelDir.listFiles(glbFilter);
+        if (glbFiles != null && glbFiles.length > 0) {
+            File selected = findPreferredModel(glbFiles);
+            return new ModelCatalogEntry(modelDir.getName(), modelDir.getAbsolutePath(),
+                    selected.getAbsolutePath(), selected.getName(), false, false, true, selected.length());
+        }
+
+        File[] gltfFiles = modelDir.listFiles(gltfFilter);
+        if (gltfFiles != null && gltfFiles.length > 0) {
+            File selected = findPreferredModel(gltfFiles);
+            return new ModelCatalogEntry(modelDir.getName(), modelDir.getAbsolutePath(),
+                    selected.getAbsolutePath(), selected.getName(), false, false, true, selected.length());
         }
 
         return null;
@@ -132,7 +210,9 @@ public class ModelCatalogEntry {
         }
         for (File file : files) {
             String name = file.getName().toLowerCase();
-            if (name.equals("model.pmx") || name.equals("model.pmd")) {
+            if (name.equals("model.pmx") || name.equals("model.pmd")
+                    || name.equals("model.vrm") || name.equals("model.glb")
+                    || name.equals("model.gltf")) {
                 return file;
             }
         }

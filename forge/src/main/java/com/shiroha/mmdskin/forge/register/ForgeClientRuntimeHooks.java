@@ -7,12 +7,14 @@ import com.shiroha.mmdskin.debug.client.PerformanceHud;
 import com.shiroha.mmdskin.forge.network.MmdSkinNetworkPack;
 import com.shiroha.mmdskin.player.sync.PlayerModelSyncService;
 import com.shiroha.mmdskin.player.runtime.MmdSkinRendererPlayerHelper;
+import com.shiroha.mmdskin.player.vfx.PlayerVfxClientRuntime;
 import com.shiroha.mmdskin.render.bootstrap.ClientRenderRuntime;
 import com.shiroha.mmdskin.stage.client.StageClientRuntime;
 import com.shiroha.mmdskin.stage.client.camera.MMDCameraController;
 import com.shiroha.mmdskin.ui.QuickModelSwitcher;
 import com.shiroha.mmdskin.ui.config.ModelSelectorConfig;
 import com.shiroha.mmdskin.ui.network.NetworkOpCode;
+import com.shiroha.mmdskin.ui.notice.UsageNotice;
 import com.shiroha.mmdskin.ui.wheel.ConfigWheelScreen;
 import com.shiroha.mmdskin.ui.wheel.MaidConfigWheelScreen;
 import java.util.UUID;
@@ -51,9 +53,13 @@ final class ForgeClientRuntimeHooks {
         }
 
         Minecraft minecraft = Minecraft.getInstance();
+        // Must run before the player == null check so world switches & deferred reloads always drain.
+        PlayerVfxClientRuntime.get().onClientTick(minecraft);
         if (minecraft.player == null) {
             return;
         }
+
+        UsageNotice.tick(minecraft);
 
         ClientRenderRuntime.get().modelRepository().tick();
         StageClientRuntime.get().animSyncHelper().tickPending();
@@ -101,6 +107,8 @@ final class ForgeClientRuntimeHooks {
     }
 
     void onPlayerLoggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        PlayerVfxClientRuntime.get().onDisconnect();
+        com.mojang.blaze3d.systems.RenderSystem.recordRenderCall(com.shiroha.mmdskin.render.outline.OutlineCoverage::release);
         MaidMMDModelManager.clearAll();
         VerifiedMaidDirectory.clearSession();
         MMDCameraController.getInstance().exitStageMode();

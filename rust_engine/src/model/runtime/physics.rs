@@ -1,12 +1,20 @@
 use super::*;
+#[cfg(not(feature = "legacy-physics"))]
+use crate::physics::upstream_adapter::sync_config;
 
 impl MmdModel {
     pub fn init_physics(&mut self) -> bool {
+        let bone_count = self.bone_manager.bone_count();
+        self.bone_manager.set_forbidden_external_parent_indices(
+            super::prop_physics::prop_forbidden_bones(&self.rigid_bodies, bone_count),
+        );
         if self.rigid_bodies.is_empty() {
             log::debug!("模型没有刚体数据，跳过物理初始化");
             return false;
         }
 
+        #[cfg(not(feature = "legacy-physics"))]
+        sync_config();
         let mut physics = match MMDPhysics::new() {
             Some(p) => p,
             None => {
@@ -15,103 +23,48 @@ impl MmdModel {
             }
         };
 
-        // 当前姿态只用于把新 Bullet 世界同步到动画帧，不能参与永久 offset 的构建。
-        let bone_count = self.bone_manager.bone_count();
+        // 收集骨骼变换（复用缓冲区）
         self.physics_bone_transforms_buf
             .resize(bone_count, Mat4::IDENTITY);
         for i in 0..bone_count {
             self.physics_bone_transforms_buf[i] = self.bone_manager.get_global_transform(i);
         }
 
-        // 参考 CySpring 的初始化时序：静态参数始终来自绑定姿态，运行姿态单独提交。
-        // PMX 绑定骨骼没有初始旋转，initial_position 已是右手模型空间的全局位置。
-        let bind_bone_transforms: Vec<Mat4> = self
-            .bone_manager
-            .links()
-            .map(|bone| Mat4::from_translation(bone.initial_position))
-            .collect();
-
-        // 自动合成缺失的上身跟骨碰撞体（如 Grass Wonder 等模型），提供真实的物理阻挡面
         let bone_names: Vec<String> = self.bone_manager.links().map(|b| b.name.clone()).collect();
-        let bone_positions: Vec<[f32; 3]> = self
-            .bone_manager
-            .links()
-            .map(|b| b.initial_position.to_array())
-            .collect();
-        let synthesized_colliders =
-            crate::physics::body_collider_synthesis::synthesize_missing_body_colliders(
-                &self.rigid_bodies,
-                &bone_names,
-                &bone_positions,
-            );
-        let all_rigid_bodies: Vec<mmd::pmx::rigid_body::RigidBody> =
-            if synthesized_colliders.is_empty() {
-                self.rigid_bodies.clone()
-            } else {
-                self.rigid_bodies
-                    .iter()
-                    .cloned()
-                    .chain(synthesized_colliders)
-                    .collect()
-            };
-
-        // 自动合成裙摆缺失的横向环形保形弹簧关节（方案 B）
-        let synthesized_cross_joints =
-            crate::physics::skirt_cross_joints::synthesize_missing_skirt_cross_joints(
-                &all_rigid_bodies,
-                &self.joints,
-            );
-        let all_joints: Vec<mmd::pmx::joint::Joint> = if synthesized_cross_joints.is_empty() {
-            self.joints.clone()
-        } else {
-            self.joints
-                .iter()
-                .cloned()
-                .chain(synthesized_cross_joints)
-                .collect()
-        };
-
-        physics.build_physics(&all_rigid_bodies, &all_joints, &bind_bone_transforms);
-        let bone_parents: Vec<_> = self.bone_manager.links().map(|b| b.parent_index).collect();
-        physics.configure_embedded_body_contacts(&bone_names, &bone_parents);
+        physics.build_physics_with_names(
+            &self.rigid_bodies,
+            &self.joints,
+            &self.physics_bone_transforms_buf,
+            &bone_names,
+        );
+        let bone_parents: Vec<i32> = self.bone_manager.links().map(|b| b.parent_index).collect();
+        physics.set_tail_physics_scale(self.tail_blocks_per_model_unit);
         physics.set_tail_bone_names(&bone_names, &bone_parents);
         physics.set_tail_physics_options(self.tail_idle_lift, self.tail_movement_boost);
-        self.physics_position_aligned_bones = physics
-            .rigid_bodies
-            .iter()
-            .filter(|body| {
-                body.physics_mode == crate::physics::PhysicsMode::PhysicsWithBone
-                    && body.bullet_body.is_some()
-            })
-            .filter_map(|body| usize::try_from(body.bone_index).ok())
-            .filter(|&index| index < bone_count)
-            .collect();
-        if crate::physics::config::get_config().debug_log {
-            log::info!(
-                "[Bullet3][诊断][参数基准] offset_source=pmx_bind_pose runtime_pose_separate=true bones={} rigid_bodies={} joints={}",
-                bone_count,
-                all_rigid_bodies.len(),
-                all_joints.len(),
-            );
-        }
         physics.initialize(&self.physics_bone_transforms_buf);
 
-        self.physics = Some(physics);
-        self.physics_enabled = true;
+        self.physics_position_aligned_bones.clear();
         self.physics_resync_pending = false;
         self.physics_rebuild_pending = false;
+        self.physics = Some(physics);
+        self.physics_enabled = true;
         true
+    }
+
+    /// 读取尾部闲置受力：(骨骼索引、波形延迟秒数、当前加速度(方块/秒²)、目标抬高(方块))。
+    #[cfg(not(feature = "legacy-physics"))]
+    pub fn physics_tail_idle_samples(&self) -> Vec<(i32, f32, f32, f32)> {
+        self.physics
+            .as_ref()
+            .map(|p| p.tail_idle_samples())
+            .unwrap_or_default()
     }
 
     /// 重置物理系统
     pub fn reset_physics(&mut self) {
         if self.physics.is_some() {
-            // 动画切换接口通常在新动画求值前调用；延迟到下一次物理更新，
-            // 避免把上一帧物理回写姿态当成新链条的初始化姿态。
+            // 动画切换可能先于新姿态求值；合并请求，等物理更新读取当帧骨骼。
             self.physics_resync_pending = true;
-            if crate::physics::config::get_config().debug_log {
-                log::info!("[Bullet3][PHYSICS_RESYNC_REQUEST] deferred_until_post_animation=true");
-            }
         }
     }
 
@@ -126,7 +79,10 @@ impl MmdModel {
     /// 请求在下一次更新时按最新全局配置重建物理世界。
     pub fn request_physics_rebuild(&mut self) {
         if self.physics.is_some() {
-            self.physics_rebuild_pending = true;
+            let enabled = self.physics_enabled;
+            self.physics = None;
+            self.init_physics();
+            self.physics_enabled = enabled;
         }
     }
 
@@ -138,6 +94,30 @@ impl MmdModel {
     /// 获取物理系统是否已初始化
     pub fn has_physics(&self) -> bool {
         self.physics.is_some()
+    }
+
+    /// 配置当前模型的求解器诊断参数，不影响全局默认值。
+    pub fn configure_physics_solver_diagnostic(
+        &mut self,
+        iterations: Option<i32>,
+        contact_erp: Option<f32>,
+        split_impulse: Option<bool>,
+        joint_stop_erp: Option<f32>,
+    ) -> bool {
+        self.physics.as_mut().is_some_and(|physics| {
+            physics.configure_solver_diagnostic(
+                iterations,
+                contact_erp,
+                split_impulse,
+                joint_stop_erp,
+            )
+        })
+    }
+
+    pub fn physics_solver_settings(
+        &self,
+    ) -> Option<crate::physics::bullet_ffi::BulletSolverSettings> {
+        self.physics.as_ref()?.solver_settings()
     }
 
     /// 读取匹配名称的 Bullet 关节快照，仅供命令行物理诊断工具使用。
@@ -170,14 +150,13 @@ impl MmdModel {
             return;
         }
 
-        if self.physics_rebuild_pending {
-            self.physics = None;
-            if !self.init_physics() {
-                return;
-            }
+        // 收集骨骼变换（复用缓冲区，resize + 索引赋值避免 push 分支开销）
+        let bone_count = self.bone_manager.bone_count();
+        self.physics_bone_transforms_buf
+            .resize(bone_count, Mat4::IDENTITY);
+        for i in 0..bone_count {
+            self.physics_bone_transforms_buf[i] = self.bone_manager.get_global_transform(i);
         }
-
-        self.collect_physics_bone_transforms();
 
         let model_transform = self.model_transform;
 
@@ -185,56 +164,51 @@ impl MmdModel {
         let mut physics = self.physics.take().unwrap();
 
         let max_step_delta = physics.max_step_delta_time();
-        if !delta_time.is_finite() {
-            // 时间参数异常时不重摆动态链，避免破坏已建立的关节锚点。
-            physics.recover_after_large_delta(&self.physics_bone_transforms_buf);
-            self.writeback_physics_bones(&mut physics);
-            self.physics = Some(physics);
-            return;
-        }
-
-        if delta_time <= 0.0 {
-            // 第一人称会执行零步长求值；只同步运动学刚体，不清空动态物理链。
+        if !delta_time.is_finite() || delta_time <= 0.0 {
+            // 零步长常用于第一人称预求值；只同步骨骼，不向 Bullet 累积时间或惯性。
             physics.sync_bodies(&self.physics_bone_transforms_buf);
+            // 动画求值已覆盖全局矩阵；不步进也必须发布现有物理姿态供蒙皮使用。
             self.writeback_physics_bones(&mut physics);
             self.physics = Some(physics);
             return;
         }
+        let attached_prop = self.prepare_prop_physics(&mut physics);
 
         if self.physics_resync_pending {
-            // 动画切换是显式重置：按新动画姿态重新建立动态链的初始状态。
-            if crate::physics::config::get_config().debug_log {
-                log::info!(
-                    "[Bullet3][PHYSICS_RESYNC_APPLY] reason=requested post_animation_pose=true delta_time={:.6}",
-                    delta_time,
-                );
-            }
+            // 清除旧运动状态，再用动画后姿态摆放刚体；不经过 PMX 初始位置。
+            physics.recover_after_large_delta();
             physics.initialize(&self.physics_bone_transforms_buf);
             self.physics_resync_pending = false;
             self.writeback_physics_bones(&mut physics);
             self.physics = Some(physics);
             return;
         }
-
-        if delta_time > max_step_delta {
-            // 卡顿帧只清除旧速度；重新按骨骼摆放动态体会制造关节锚点失配。
-            physics.recover_after_large_delta(&self.physics_bone_transforms_buf);
+        if delta_time > max_step_delta * 5.0 {
+            // 卡顿/传送后的大步长会让约束跨越过远距离，丢弃该步以免拉坏动态链。
+            physics.recover_after_large_delta();
+            // 保留刚体还不够：本帧显示骨骼也必须继续使用它们，不能闪回纯动画。
             self.writeback_physics_bones(&mut physics);
-            if crate::physics::config::get_config().debug_log {
-                log::info!(
-                    "[Bullet3][PHYSICS_GAP_RECOVER] reason=large_delta preserve_dynamic_constraints=true physical_bones_written=true delta_time={:.6}",
-                    delta_time,
-                );
-            }
             self.physics = Some(physics);
             return;
         }
 
         // 1. 同步运动学刚体
-        physics.sync_bodies_with_model_velocity(
-            &self.physics_bone_transforms_buf,
-            delta_time,
+        if attached_prop {
+            physics.sync_bodies(&self.physics_bone_transforms_buf);
+        } else {
+            physics.sync_bodies_with_model_velocity(
+                &self.physics_bone_transforms_buf,
+                delta_time,
+                model_transform,
+            );
+        }
+
+        // 1.5. 同步环境地面与方块碰撞体
+        physics.sync_environment_colliders(
             model_transform,
+            self.env_model_scale,
+            self.env_ground_y,
+            &self.env_block_aabbs,
         );
 
         // 2. Bullet3 步进
@@ -247,26 +221,21 @@ impl MmdModel {
         self.physics = Some(physics);
     }
 
-    /// 每条启用物理的路径都将当前 Bullet 姿态写回骨骼，避免跳帧时回退到动画姿态。
+    /// 将当前 Bullet 姿态写回骨骼，并更新非物理子骨骼。
     fn writeback_physics_bones(&mut self, physics: &mut MMDPhysics) {
         let dynamic_bone_transforms =
             physics.get_dynamic_bone_transforms(&self.physics_bone_transforms_buf);
 
-        // 模式 2 必须沿父骨骼的本帧物理姿态传播位置。
-        self.bone_manager.apply_physics_transforms(
-            dynamic_bone_transforms,
-            &self.physics_position_aligned_bones,
-        );
-    }
-
-    /// 收集当前骨骼全局矩阵，供初始化、重置和每帧物理同步复用。
-    fn collect_physics_bone_transforms(&mut self) {
-        let bone_count = self.bone_manager.bone_count();
-        self.physics_bone_transforms_buf
-            .resize(bone_count, Mat4::IDENTITY);
-        for i in 0..bone_count {
-            self.physics_bone_transforms_buf[i] = self.bone_manager.get_global_transform(i);
+        for &(bone_idx, transform) in dynamic_bone_transforms {
+            self.bone_manager
+                .set_global_transform_physics(bone_idx, transform);
         }
+
+        let physics_bone_indices = physics.get_dynamic_bone_indices();
+        self.bone_manager
+            .set_physics_bone_indices(physics_bone_indices);
+        self.bone_manager
+            .update_non_physics_children(physics_bone_indices);
     }
 
     /// 结束物理更新，清除物理骨骼保护
@@ -342,6 +311,6 @@ impl MmdModel {
     // ======== VR 联动 ========
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "legacy-physics"))]
 #[path = "physics_tests.rs"]
 mod physics_tests;

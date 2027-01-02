@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "id": "genshin-teyvat",
+  "name": "原神风格 (Genshin)",
+  "author": "mmd-lite-core",
+  "version": "1.0.0",
+  "preset_family": "genshin",
+  "channel_packing": "genshin_ilm",
+  "global": {
+    "toon_steps": 2,
+    "transition_softness": 0.14,
+    "shadow_tint": [0.86, 0.8, 0.88],
+    "shadow_saturation_boost": 1.15,
+    "rim": {
+      "mode": "fresnel",
+      "power": 3.6,
+      "intensity": 0.42,
+      "color": [1.0, 0.98, 0.94],
+      "lit_mask": 0.6
+    },
+    "outline": {
+      "enabled": true,
+      "width_px": 1.25,
+      "albedo_mix": 0.65,
+      "tint": [0.16, 0.11, 0.12],
+      "hue_shift": 0.0
+    },
+    "tonemap": {
+      "op": "aces",
+      "exposure": 1.03,
+      "vibrance": 1.1,
+      "bloom_threshold": 0.9,
+      "bloom_intensity": 0.14
+    }
+  },
+  "profiles": {
+    "face": {
+      "category": "face",
+      "toon_steps": 2,
+      "transition_softness": 0.14,
+      "shadow_tint": [0.92, 0.84, 0.88],
+      "use_sdf": true,
+      "sdf_softness": 0.06,
+      "face_sphere_normal_blend": 0.78,
+      "rim_intensity_scale": 0.6,
+      "outline_width_scale": 0.85
+    },
+    "hair": {
+      "category": "hair",
+      "specular_model": "angel_ring",
+      "angel_ring_intensity": 0.48,
+      "angel_ring_width": 0.2,
+      "angel_ring_color": [1.0, 0.99, 0.95],
+      "bangs_shadow": true
+    },
+    "eye": {
+      "category": "eye",
+      "emissive_boost": 0.25,
+      "outline_width_scale": 0.35
+    },
+    "skin": {
+      "category": "skin",
+      "skin_sss_intensity": 0.28,
+      "shadow_tint": [0.92, 0.83, 0.86]
+    }
+  },
+  "bindings": []
+}

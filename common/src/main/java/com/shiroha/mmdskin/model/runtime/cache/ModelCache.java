@@ -142,28 +142,36 @@ public class ModelCache<T> {
     private void removeMatchingFrom(Map<String, CacheEntry<T>> map,
                                      Predicate<String> keyMatcher,
                                      Consumer<T> disposer) {
+        List<Map.Entry<String, T>> removed = new ArrayList<>();
         var it = map.entrySet().iterator();
         while (it.hasNext()) {
             var entry = it.next();
             if (keyMatcher.test(entry.getKey())) {
+                removed.add(Map.entry(entry.getKey(), entry.getValue().value));
                 it.remove();
-                safeDispose(disposer, entry.getValue().value, entry.getKey());
             }
+        }
+        for (Map.Entry<String, T> entry : removed) {
+            safeDispose(disposer, entry.getValue(), entry.getKey());
         }
     }
 
     public synchronized void clear(Consumer<T> disposer) {
-        int activeCount = active.size();
+        List<T> toDispose = new ArrayList<>(active.size() + pendingRelease.size());
         for (CacheEntry<T> entry : active.values()) {
-            safeDispose(disposer, entry.value, null);
+            toDispose.add(entry.value);
         }
         active.clear();
 
-        int pendingCount = pendingRelease.size();
         for (CacheEntry<T> entry : pendingRelease.values()) {
-            safeDispose(disposer, entry.value, null);
+            toDispose.add(entry.value);
         }
         pendingRelease.clear();
+
+        // Dispose only after clearing maps so re-entrant callbacks cannot double-dispose.
+        for (T value : toDispose) {
+            safeDispose(disposer, value, null);
+        }
     }
 
     public void forEach(BiConsumer<String, CacheEntry<T>> action) {

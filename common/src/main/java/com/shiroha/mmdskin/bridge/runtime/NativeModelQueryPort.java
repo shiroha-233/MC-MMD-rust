@@ -115,4 +115,30 @@ public interface NativeModelQueryPort {
     String getMaterialName(long modelHandle, int materialIndex);
 
     boolean isMaterialVisible(long modelHandle, int materialIndex);
+
+    default int getLodLevelCount(long modelHandle) {
+        return 1;
+    }
+
+    default int getLodIndexCount(long modelHandle, int lodLevel) {
+        return lodLevel == 0 ? (int) getIndexCount(modelHandle) : 0;
+    }
+
+    default int getLodActiveVertexCount(long modelHandle, int lodLevel) {
+        return lodLevel == 0 ? (int) getVertexCount(modelHandle) : 0;
+    }
+
+    /** True only when the loaded native library advertises {@code CopyVfxPose} capability bit {@code 0x10}. */
+    default boolean supportsVfxPoseBatch() {
+        return false;
+    }
+
+    /**
+     * Atomically reads bone globals (64B each) + raw morph weights (4B each) + effective morph weights (4B each).
+     * Never silently falls back from effective to raw when unsupported.
+     */
+    default int copyVfxPose(long model, int[] boneIndices, int[] rawMorphIndices,
+                            int[] effectiveMorphIndices, ByteBuffer out, int byteLength) {
+        return -7;
+    }
 }

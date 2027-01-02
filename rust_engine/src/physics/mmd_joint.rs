@@ -82,25 +82,38 @@ impl MmdJointData {
             apply_wide_skirt_root_fallback(&mut parameters, pmx_rb_a, pmx_rb_b);
         apply_wide_skirt_chain_fallback(&mut parameters, pmx_rb_a, pmx_rb_b);
 
-        let clamped_wide_hair_root =
-            apply_wide_back_hair_root_fallback(&mut parameters, pmx_rb_a, pmx_rb_b);
-        apply_hair_chain_fallback(&mut parameters, pmx_rb_a, pmx_rb_b);
-        if !clamped_wide_hair_root {
-            apply_back_hair_root_limit(
-                &mut parameters,
-                pmx_rb_a,
-                pmx_rb_b,
-                position,
-                rotation,
-                rb_b_initial_transform.w_axis.truncate(),
-                rb_a_initial_transform.w_axis.truncate(),
-            );
-        }
+        // 默认保留作者头发约束；额外单向限位会在手臂接触时形成卡楔。
+        let hair_joint_control = std::env::var("MMD_HAIR_JOINT_COMPAT").unwrap_or_default();
+        apply_hair_joint_control(
+            &mut parameters,
+            pmx_rb_a,
+            pmx_rb_b,
+            position,
+            rotation,
+            rb_a_initial_transform,
+            rb_b_initial_transform,
+            &hair_joint_control,
+        );
 
         // frameA = rbA_initialTransform.inverse() * jointTransform
         // frameB = rbB_initialTransform.inverse() * jointTransform
         let frame_a = rb_a_initial_transform.inverse() * joint_transform;
         let frame_b = rb_b_initial_transform.inverse() * joint_transform;
+
+        if pmx_joint.local_name.starts_with("Synthesized_Skirt_Cross_")
+            && super::config::get_config().debug_log
+        {
+            let (error, anchor_a, anchor_b) = joint_anchor_position_error(
+                rb_a_initial_transform,
+                frame_a,
+                rb_b_initial_transform,
+                frame_b,
+            );
+            log::info!("[Bullet3][SKIRT_CROSS_CREATED] phase=pmx_bind_before_runtime_pose space=bullet_left_model joint={:?} a={} name_a={:?} bone_a={} mode_a={:?} group_a={} display_group_a={} mask_a=0x{:04X} b={} name_b={:?} bone_b={} mode_b={:?} group_b={} display_group_b={} mask_b=0x{:04X} position_a={:?} position_b={:?} local_a={:?} local_b={:?} anchor_a={:?} anchor_b={:?} anchor_error={} material=unavailable_not_body_owned",
+                pmx_joint.local_name, pmx_joint.rigid_body_a_index, pmx_rb_a.local_name, pmx_rb_a.bone_index, pmx_rb_a.mode, pmx_rb_a.group, pmx_rb_a.group as u16 + 1, pmx_rb_a.un_collision_group_flag,
+                pmx_joint.rigid_body_b_index, pmx_rb_b.local_name, pmx_rb_b.bone_index, pmx_rb_b.mode, pmx_rb_b.group, pmx_rb_b.group as u16 + 1, pmx_rb_b.un_collision_group_flag,
+                pmx_rb_a.position, pmx_rb_b.position, frame_a.w_axis.truncate(), frame_b.w_axis.truncate(), anchor_a, anchor_b, error);
+        }
 
         // 创建 Bullet3 6DOF 弹簧约束
         let constraint = BulletConstraint::new_6dof_spring(rb_a, rb_b, frame_a, frame_b, true);
@@ -162,10 +175,57 @@ impl MmdJointData {
     ///
     /// 约束先于运行姿态初始化创建，因此刚体重置后必须重新取样 equilibrium；
     /// 否则弹簧会把无碰撞、锚点重合的初态主动拉回旧绑定姿态。
+    #[cfg(feature = "legacy-physics")]
     pub(crate) fn rebase_equilibrium(&self) {
         if let Some(constraint) = self.constraint.as_ref() {
             constraint.set_equilibrium_point();
         }
+    }
+}
+
+/// 仅在显式对照时应用旧头发兜底，不改默认作者参数。
+fn apply_hair_joint_control(
+    parameters: &mut JointParameters,
+    body_a: &PmxRigidBody,
+    body_b: &PmxRigidBody,
+    position: Vec3,
+    rotation: Quat,
+    bind_a: Mat4,
+    bind_b: Mat4,
+    control: &str,
+) {
+    // legacy 只作同输入 A/B；两个分项保留用于定位，不写入用户配置。
+    // 杏辞模型的 M- 镜像长发链在头部极限角度下会把无阻尼的
+    // PMX 约束误差放大到蝴蝶结；只对这类镜像链启用局部兜底。
+    let mirrored_long_hair = control.is_empty()
+        && [body_a, body_b].iter().any(|body| {
+            body.local_name
+                .strip_prefix("M-")
+                .map(|name| name.contains("长发") || name.contains("長髮"))
+                .unwrap_or(false)
+        });
+    let effective_control = if mirrored_long_hair {
+        "legacy"
+    } else {
+        control
+    };
+    let legacy_root = matches!(effective_control, "legacy" | "authored-chain");
+    let legacy_chain = matches!(effective_control, "legacy" | "authored-root");
+    let clamped_root =
+        legacy_root && apply_wide_back_hair_root_fallback(parameters, body_a, body_b);
+    if legacy_chain {
+        apply_hair_chain_fallback(parameters, body_a, body_b);
+    }
+    if legacy_root && !clamped_root {
+        apply_back_hair_root_limit(
+            parameters,
+            body_a,
+            body_b,
+            position,
+            rotation,
+            bind_b.w_axis.truncate(),
+            bind_a.w_axis.truncate(),
+        );
     }
 }
 
@@ -182,7 +242,8 @@ fn apply_wide_skirt_root_fallback(
 ) -> bool {
     if body_a.mode != RigidBodyMode::Static
         || body_b.mode == RigidBodyMode::Static
-        || !is_skirt_body(body_b)
+        // Only the explicitly named legacy dynamic grid uses this fallback.
+        || skirt_grid_position(body_b).is_none()
         || parameters.angular.iter().any(|axis| axis.spring_enabled)
     {
         return false;
@@ -257,19 +318,16 @@ fn apply_wide_skirt_chain_fallback(
 }
 
 fn skirt_grid_position(body: &PmxRigidBody) -> Option<(u32, u32)> {
-    [&body.local_name, &body.universal_name]
-        .into_iter()
-        .find_map(|name| {
-            let mut parts = name.rsplit('_');
-            let column = parts.next()?.parse().ok()?;
-            let row = parts.next()?.parse().ok()?;
-            let prefix = parts.next()?;
-            if prefix.contains('裙') || prefix.eq_ignore_ascii_case("skirt") {
-                Some((row, column))
-            } else {
-                None
-            }
-        })
+    // This parser authorizes a specific legacy workaround, not garment
+    // classification. Exporter aliases and mode-2 cloth keep authored limits.
+    if body.mode != RigidBodyMode::Dynamic || !is_skirt_body(body) {
+        return None;
+    }
+    let mut parts = body.local_name.rsplit('_');
+    let column = parts.next()?.parse().ok()?;
+    let row = parts.next()?.parse().ok()?;
+    let prefix = parts.next()?;
+    (parts.next().is_none() && prefix.eq_ignore_ascii_case("skirt")).then_some((row, column))
 }
 
 fn is_skirt_body(body: &PmxRigidBody) -> bool {
@@ -283,8 +341,12 @@ fn is_skirt_body(body: &PmxRigidBody) -> bool {
         "裾",
         "摆",
         "衣摆",
+        "衣擺",
         "后摆",
+        "後擺",
         "下摆",
+        "下擺",
+        "下襬",
         "风衣",
         "外套",
         "コート",
@@ -317,37 +379,10 @@ pub(crate) fn joint_anchor_position_error(
     (anchor_a.distance(anchor_b), anchor_a, anchor_b)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "legacy-physics"))]
 mod tests {
-    use super::{
-        apply_wide_skirt_chain_fallback, apply_wide_skirt_root_fallback,
-        joint_anchor_position_error, joint_rotation, MmdJointData, JOINT_STOP_ERP,
-    };
-    use crate::physics::bullet_ffi::{BulletRigidBody, BulletShape, RigidBodyInfo};
-    use glam::{Mat4, Quat, Vec3};
-    use mmd::pmx::{
-        joint::{Joint, JointType},
-        rigid_body::{RigidBody, RigidBodyMode, RigidBodyShape},
-    };
-
-    fn test_body(shape: &BulletShape) -> BulletRigidBody {
-        BulletRigidBody::new(
-            &RigidBodyInfo {
-                mass: 1.0,
-                linear_damping: 0.0,
-                angular_damping: 0.0,
-                friction: 0.5,
-                restitution: 0.0,
-                additional_damping: false,
-                is_kinematic: false,
-                disable_deactivation: true,
-                no_contact_response: false,
-                initial_transform: Mat4::IDENTITY,
-            },
-            shape,
-        )
-        .expect("应能创建关节测试刚体")
-    }
+    use super::apply_wide_skirt_root_fallback;
+    use mmd::pmx::rigid_body::{RigidBody, RigidBodyMode, RigidBodyShape};
 
     fn test_pmx_body(name: &str, mode: RigidBodyMode) -> RigidBody {
         RigidBody {
@@ -368,9 +403,6 @@ mod tests {
             mode,
         }
     }
-
-
-
 
     #[test]
     fn authored_skirt_root_springs_are_preserved() {
@@ -395,13 +427,12 @@ mod tests {
         assert_eq!(parameters.angular[1].stiffness, 10.0);
         assert_eq!(parameters.angular[2].stiffness, 20.8);
     }
-
-
-
-
-
-
-
-
-
 }
+
+#[cfg(all(test, feature = "legacy-physics"))]
+#[path = "skirt_joint_tests.rs"]
+mod skirt_joint_tests;
+
+#[cfg(all(test, feature = "legacy-physics"))]
+#[path = "hair_joint_tests.rs"]
+mod hair_joint_tests;

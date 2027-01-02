@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "controls": {
+    "tint":       {"label": "叠加颜色", "color": true},
+    "brightness": {"label": "贴图亮度", "min": 0, "max": 2, "base": 1},
+    "contrast":   {"label": "对比增强", "min": -1, "max": 1, "base": 0},
+    "shadow":     {"label": "阴影颜色", "color": true},
+    "strength":   {"label": "阴影强度", "min": 0, "max": 1, "base": 0.66},
+    "warmEdge":   {"label": "阴影黄边", "min": 0, "max": 1, "base": 0},
+    "fake":       {"label": "虚假阴影", "min": 0, "max": 1, "base": 1},
+    "rotation":   {"label": "阴影旋转", "min": -6.2832, "max": 6.2832, "base": 0},
+    "channel":    {"label": "高光通道", "min": 0, "max": 3, "base": 0},
+    "specular":   {"label": "高光亮度", "min": 0, "max": 2, "base": 0},
+    "spin":       {"label": "高光旋转", "min": -6.2832, "max": 6.2832, "base": 0},
+    "rim":        {"label": "边缘颜色", "color": true},
+    "width":      {"label": "边缘大小", "min": 0.01, "max": 1, "base": 0.2},
+    "power":      {"label": "边缘强度", "min": 0, "max": 10, "base": 0},
+    "direction":  {"label": "边缘方向", "min": -6.2832, "max": 6.2832, "base": 4.5},
+    "fill":       {"label": "反向边缘色", "color": true},
+    "fillPower":  {"label": "反向强度", "min": 0, "max": 10, "base": 0}
+  },
+  "presets": [
+    {"id":"warm", "name":"普通偏暖", "values":{"tint":[1,0.955,0.9],"brightness":1.04,"shadow":[0.99,0.75,0.74],"strength":0.46,"warmEdge":0.16,"fake":0.68,"specular":0.07,"rim":[1,0.87,0.64],"power":0.72}},
+    {"id":"cool", "name":"普通偏冷", "values":{"tint":[0.87,0.95,1],"brightness":1.04,"shadow":[0.65,0.77,1],"strength":0.52,"fake":0.68,"specular":0.08,"rim":[0.68,0.87,1],"power":0.8}},
+    {"id":"single", "name":"单色边缘光", "values":{"power":5}},
+    {"id":"dual", "name":"双色边缘光", "values":{"shadow":[0.78,0.72,0.92],"strength":0.5,"rim":[1,0.6,0.26],"power":4.6,"fill":[0.22,0.72,1],"fillPower":3.8,"width":0.29,"direction":-1.32}},
+    {"id":"warm_rim", "name":"暖边缘光（夜）", "values":{"tint":[0.8,0.81,1],"brightness":0.8,"contrast":0.05,"shadow":[0.41,0.39,0.77],"rim":[1,0.55,0.18],"power":5.6,"width":0.31,"direction":-1.18,"specular":0.1}},
+    {"id":"cool_rim", "name":"冷边缘光（夜）", "values":{"tint":[0.8,0.87,1],"brightness":0.78,"contrast":0.04,"shadow":[0.4,0.53,0.86],"rim":[0.23,0.8,1],"power":5.2,"width":0.32,"direction":1.25,"specular":0.09}},
+    {"id":"red_night", "name":"红色氛围（夜）", "values":{"tint":[1,0.59,0.62],"brightness":0.84,"contrast":0.07,"shadow":[0.63,0.22,0.37],"strength":0.71,"warmEdge":0.28,"rotation":-0.6,"rim":[1,0.13,0.06],"power":5.4,"fill":[1,0.51,0.24],"fillPower":1.7,"width":0.4}},
+    {"id":"blue_night", "name":"蓝色氛围（夜）", "values":{"tint":[0.55,0.71,1],"brightness":0.82,"shadow":[0.34,0.29,0.69],"strength":0.7,"rotation":0.7,"rim":[0.12,0.58,1],"power":5.2,"fill":[0.62,0.38,1],"fillPower":1.8,"width":0.4}},
+    {"id":"studio", "name":"细调（打光）", "values":{"fake":0,"strength":0.55,"shadow":[0.81,0.78,0.89],"specular":0.14,"power":1.1}},
+    {"id":"virtual", "name":"细调（假光）", "values":{"strength":0.6,"shadow":[0.83,0.71,0.81],"warmEdge":0.22,"rotation":-0.48,"specular":0.12,"spin":0.28,"power":1.15}},
+    {"id":"stage_warm", "name":"偏暖（场景）", "scene":true, "values":{"tint":[1,0.9,0.75],"brightness":1.05,"fake":0,"strength":0.3,"shadow":[0.92,0.71,0.66]}},
+    {"id":"stage_cool", "name":"偏冷（场景）", "scene":true, "values":{"tint":[0.72,0.86,1],"brightness":1.02,"fake":0,"strength":0.33,"shadow":[0.65,0.68,0.93]}},
+    {"id":"stage_amber", "name":"暖色暗（场景）", "scene":true, "values":{"tint":[1,0.62,0.41],"brightness":0.49,"contrast":0.09,"fake":0,"strength":0.54,"shadow":[0.79,0.38,0.37]}},
+    {"id":"stage_indigo", "name":"冷色暗（场景）", "scene":true, "values":{"tint":[0.45,0.52,1],"brightness":0.52,"contrast":0.07,"fake":0,"strength":0.52,"shadow":[0.45,0.37,0.83]}}
+  ]
+}

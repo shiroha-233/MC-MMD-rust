@@ -5,6 +5,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.shiroha.mmdskin.bridge.runtime.NativeRenderBackendPort;
 import com.shiroha.mmdskin.render.backend.BaseModelInstance;
 import com.shiroha.mmdskin.render.material.ModelMaterial;
+import com.shiroha.mmdskin.render.material.TranslucentDrawOrder;
 import com.shiroha.mmdskin.render.scene.RenderScene;
 import com.shiroha.mmdskin.render.shader.ShaderProvider;
 import com.shiroha.mmdskin.render.shader.ToonConfig;
@@ -67,6 +68,12 @@ public class OpenGlModelInstance extends BaseModelInstance {
     ByteBuffer uv2Buffer;
     int vertexArrayObject;
     int indexBufferObject;
+    int lodLevelCount = 1;
+    int[] lodIndexBuffers;
+    ByteBuffer[] lodIndexCpuBuffers;
+    int currentMainLod = 0;
+    com.shiroha.mmdskin.render.policy.MeshLodPolicy.Decision currentLodDecision;
+    int originalTriangleCount = 0;
     int firstPersonIndexBufferObject;
     ByteBuffer firstPersonIndexBuffer;
     ByteBuffer firstPersonMatrixBuffer;
@@ -76,6 +83,7 @@ public class OpenGlModelInstance extends BaseModelInstance {
     int colorBufferObject;
     int normalBufferObject;
     int texcoordBufferObject;
+    int edgeScaleBufferObject;
     int uv1BufferObject;
     int uv2BufferObject;
     int indexElementSize;
@@ -93,7 +101,12 @@ public class OpenGlModelInstance extends BaseModelInstance {
     int cachedShaderProgram = -1;
     boolean hasUvMorph = false;
     int subMeshCount;
+    final com.shiroha.mmdskin.render.material.ViewTranslucentOrders translucentOrders =
+            new com.shiroha.mmdskin.render.material.ViewTranslucentOrders();
+    TranslucentDrawOrder currentTranslucentOrder;
+    com.shiroha.mmdskin.render.pipeline.RenderPerformanceProfiler.Scene currentProfileScene;
     ByteBuffer subMeshDataBuf;
+    ByteBuffer outlineSubMeshDataBuf;
     int lastBlockBrightness = Integer.MIN_VALUE;
     int lastSkyBrightness = Integer.MIN_VALUE;
     long lastPositionRevision = -1L;
@@ -154,6 +167,17 @@ public class OpenGlModelInstance extends BaseModelInstance {
     @Override
     protected void onUpdate(float deltaTime) {
         backendPort().updateModel(model, deltaTime);
+    }
+
+    @Override
+    protected boolean supportsPaperDollPoseReuse(boolean firstPerson) {
+        // The ordinary EBO always contains the full body; first person needs its dedicated clipped EBO.
+        return !firstPerson || firstPersonIndexBufferObject > 0;
+    }
+
+    @Override
+    protected boolean supportsParallelEvaluation() {
+        return true;
     }
 
     @Override

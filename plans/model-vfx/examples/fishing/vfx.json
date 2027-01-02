@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "sockets": {"chest": {"bone": "上半身2", "offset": [0, 1.5, -5], "rotation_deg": [0, 180, 0]}},
+  "effects": [
+    {
+      "id": "box",
+      "type": "attached_prop",
+      "when": {"state": "fishing", "fade_out": 0.25},
+      "socket": "chest",
+      "asset": "props/gacha_box.pmx",
+      "scale": 1,
+      "animation": {"file": "props/open.vmd", "play_on": "fishing_biting", "playback": "once_hold"}
+    }
+  ]
+}

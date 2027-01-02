@@ -21,17 +21,21 @@ import com.shiroha.mmdskin.expression.ModelMorphCatalog;
 import com.shiroha.mmdskin.compat.maid.model.MaidModelRepositoryExtension;
 import com.shiroha.mmdskin.model.port.ModelDiagnosticsPort;
 import com.shiroha.mmdskin.model.port.ModelRepositoryPort;
+import com.shiroha.mmdskin.model.runtime.CompositeModelRepositoryExtension;
 import com.shiroha.mmdskin.model.runtime.DefaultModelRuntimeAccessPort;
 import com.shiroha.mmdskin.model.runtime.ManagedModel;
 import com.shiroha.mmdskin.model.runtime.ModelRepository;
 import com.shiroha.mmdskin.player.render.ItemRenderHelper;
 import com.shiroha.mmdskin.player.runtime.FirstPersonManager;
+import com.shiroha.mmdskin.player.vfx.PlayerVfxClientRuntime;
 import com.shiroha.mmdskin.api.MmdSkinApi;
 import com.shiroha.mmdskin.compat.vr.VRBoneDriver;
 import com.shiroha.mmdskin.debug.client.PerformanceHud;
 import com.shiroha.mmdskin.render.backend.RenderBackendRegistry;
 import com.shiroha.mmdskin.render.pipeline.LivingEntityModelStateHelper;
 import com.shiroha.mmdskin.render.port.RenderBackendSettingsPort;
+import com.shiroha.mmdskin.render.vfx.VfxPropController;
+import com.shiroha.mmdskin.render.vfx.VfxRenderCoordinator;
 import com.shiroha.mmdskin.scene.client.SceneModelManager;
 import com.shiroha.mmdskin.texture.runtime.TextureRepository;
 import org.apache.logging.log4j.LogManager;
@@ -58,6 +62,15 @@ public final class ClientRenderRuntime {
         }
         NativeRenderBackendPort nativeRenderBackendPort = nativeRuntimePort;
         PlatformCapabilityPort platformCapabilityPort = nativeRuntimePort;
+        try {
+            var mc = net.minecraft.client.Minecraft.getInstance();
+            if (mc != null && mc.gameDirectory != null) {
+                nativeRenderBackendPort.setLodCacheDir(
+                        mc.gameDirectory.toPath().resolve("cache/mmdskin/lod").toString());
+            }
+        } catch (Throwable ignored) {
+            // Headless 或测试环境无 Minecraft 实例时跳过磁盘缓存目录设置
+        }
         this.renderBackendRegistry = new RenderBackendRegistry(nativeRenderBackendPort, platformCapabilityPort, runtimeConfigPort);
         TextureRepository.Init();
         this.renderBackendRegistry.initialize();
@@ -67,9 +80,20 @@ public final class ClientRenderRuntime {
         NativeScenePort scenePort = (NativeScenePort) nativeRuntimePort;
         NativeMorphPort morphPort = (NativeMorphPort) nativeRuntimePort;
         NativeBoneOverridePort boneOverridePort = (NativeBoneOverridePort) nativeRuntimePort;
+        PlayerVfxClientRuntime playerVfxRuntime = PlayerVfxClientRuntime.get();
         this.modelRepository = new ModelRepository(
                 new DefaultModelRuntimeAccessPort(renderBackendRegistry, modelLoadPort, modelPort),
-                MaidModelRepositoryExtension.INSTANCE);
+                new CompositeModelRepositoryExtension(
+                        MaidModelRepositoryExtension.INSTANCE,
+                        playerVfxRuntime.repositoryExtension()));
+        VfxPropController vfxPropController = new VfxPropController(
+                this.modelRepository,
+                NativeAnimationBridgeHolder.get(),
+                nativeRuntimePort,
+                modelQueryPort);
+        VfxPropController.install(vfxPropController);
+        VfxRenderCoordinator.configureModelQueryPort(modelQueryPort);
+        playerVfxRuntime.configure(this.modelRepository, vfxPropController);
         ManagedModel.configureRuntimeCollaborators(NativeAnimationBridgeHolder.get(), nativeRuntimePort);
         ItemRenderHelper.configureRuntimeCollaborators(nativeRuntimePort);
         TextureRepository.configureRuntimeCollaborators(NativeTextureBridgeHolder.get());

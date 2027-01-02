@@ -26,6 +26,8 @@ public class SkinningComputeShader {
     private int morphCountLocation = -1;
     private int maxBonesLocation = -1;
     private int uvMorphCountLocation = -1;
+    private int activeVertexCountLocation = -1;
+    private boolean supportsActiveVertexDispatch = false;
 
     private static final int BINDING_ORIG_POSITIONS = 0;
     private static final int BINDING_ORIG_NORMALS = 1;
@@ -40,6 +42,7 @@ public class SkinningComputeShader {
     private static final int BINDING_UV_MORPH_OFFSETS = 10;
     private static final int BINDING_UV_MORPH_WEIGHTS = 11;
     private static final int BINDING_SKINNED_UVS = 12;
+    private static final int BINDING_ACTIVE_VERTICES = 13;
 
     private static final String COMPUTE_SHADER_SOURCE =
             AssetsUtil.getAssetsAsString("shader/compute_skinning.comp.glsl");
@@ -57,8 +60,36 @@ public class SkinningComputeShader {
 
             int uvMorphOffsetsSSBO, int uvMorphWeightsSSBO, int uvMorphCount,
 
-            int vertexCount
+            int vertexCount,
+            int activeVertexIndicesSSBO, int activeVertexCount
     ) {
+        public DispatchParams(
+                int origPosBuffer, int origNorBuffer,
+                int boneIdxBuffer, int boneWgtBuffer, int origUvBuffer,
+                int outSkinnedPosBuffer, int outSkinnedNorBuffer, int outSkinnedUvBuffer,
+                int boneMatrixSSBO,
+                int morphOffsetsSSBO, int morphWeightsSSBO, int morphCount,
+                int uvMorphOffsetsSSBO, int uvMorphWeightsSSBO, int uvMorphCount,
+                int vertexCount) {
+            this(origPosBuffer, origNorBuffer,
+                    boneIdxBuffer, boneWgtBuffer, origUvBuffer,
+                    outSkinnedPosBuffer, outSkinnedNorBuffer, outSkinnedUvBuffer,
+                    boneMatrixSSBO,
+                    morphOffsetsSSBO, morphWeightsSSBO, morphCount,
+                    uvMorphOffsetsSSBO, uvMorphWeightsSSBO, uvMorphCount,
+                    vertexCount, 0, 0);
+        }
+
+        public DispatchParams withActiveVertices(int activeVertexIndicesSSBO, int activeVertexCount) {
+            return new DispatchParams(
+                    origPosBuffer, origNorBuffer,
+                    boneIdxBuffer, boneWgtBuffer, origUvBuffer,
+                    outSkinnedPosBuffer, outSkinnedNorBuffer, outSkinnedUvBuffer,
+                    boneMatrixSSBO,
+                    morphOffsetsSSBO, morphWeightsSSBO, morphCount,
+                    uvMorphOffsetsSSBO, uvMorphWeightsSSBO, uvMorphCount,
+                    vertexCount, activeVertexIndicesSSBO, activeVertexCount);
+        }
 
         public static DispatchParams withoutUvMorph(
                 int origPosBuffer, int origNorBuffer,
@@ -89,6 +120,9 @@ public class SkinningComputeShader {
             morphCountLocation = GL43C.glGetUniformLocation(program, "MorphCount");
             maxBonesLocation = GL43C.glGetUniformLocation(program, "MaxBones");
             uvMorphCountLocation = GL43C.glGetUniformLocation(program, "UvMorphCount");
+            activeVertexCountLocation = GL43C.glGetUniformLocation(program, "ActiveVertexCount");
+            int maxSsboBlocks = GL43C.glGetInteger(GL43C.GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS);
+            supportsActiveVertexDispatch = activeVertexCountLocation >= 0 && maxSsboBlocks >= 14;
 
             initialized = true;
             return true;
@@ -126,6 +160,13 @@ public class SkinningComputeShader {
         if (morphCountLocation >= 0) GL43C.glUniform1i(morphCountLocation, p.morphCount());
         if (maxBonesLocation >= 0) GL43C.glUniform1i(maxBonesLocation, MAX_BONES);
         if (uvMorphCountLocation >= 0) GL43C.glUniform1i(uvMorphCountLocation, p.uvMorphCount());
+        boolean useActiveSubset = supportsActiveVertexDispatch
+                && p.activeVertexCount() > 0
+                && p.activeVertexIndicesSSBO() != 0;
+        int dispatchElements = useActiveSubset ? p.activeVertexCount() : p.vertexCount();
+        if (activeVertexCountLocation >= 0) {
+            GL43C.glUniform1i(activeVertexCountLocation, useActiveSubset ? p.activeVertexCount() : 0);
+        }
 
         GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, BINDING_ORIG_POSITIONS, p.origPosBuffer());
         GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, BINDING_ORIG_NORMALS, p.origNorBuffer());
@@ -149,11 +190,15 @@ public class SkinningComputeShader {
             GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, BINDING_UV_MORPH_WEIGHTS, p.uvMorphWeightsSSBO());
         }
         GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, BINDING_SKINNED_UVS, p.outSkinnedUvBuffer());
+        if (useActiveSubset) {
+            GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, BINDING_ACTIVE_VERTICES, p.activeVertexIndicesSSBO());
+        }
 
-        int groupCount = (p.vertexCount() + LOCAL_SIZE_X - 1) / LOCAL_SIZE_X;
-        GL43C.glDispatchCompute(groupCount, 1, 1);
-
-        GL43C.glMemoryBarrier(GL43C.GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
+        int groupCount = (dispatchElements + LOCAL_SIZE_X - 1) / LOCAL_SIZE_X;
+        if (groupCount > 0) {
+            GL43C.glDispatchCompute(groupCount, 1, 1);
+            GL43C.glMemoryBarrier(GL43C.GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
+        }
 
         savedSSBO.restore();
         GL43C.glUseProgram(savedProgram);

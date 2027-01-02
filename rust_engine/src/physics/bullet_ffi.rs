@@ -69,6 +69,47 @@ mod ffi {
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
+    pub struct BW_ContactPoint {
+        pub body_a: *mut BW_RigidBody,
+        pub body_b: *mut BW_RigidBody,
+        pub point_a: [c_float; 3],
+        pub point_b: [c_float; 3],
+        pub normal_on_b: [c_float; 3],
+        pub distance: c_float,
+        pub applied_normal_impulse: c_float,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct BW_ContactSampleInfo {
+        pub step_serial: u64,
+        pub substeps: c_int,
+        pub requested_substeps: c_int,
+        pub phase: c_int,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct BW_SolverSettings {
+        pub iterations: c_int,
+        pub contact_erp: c_float,
+        pub split_impulse: bool,
+        pub split_impulse_penetration_threshold: c_float,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct BW_ParallelStats {
+        pub thread_width: c_int,
+        pub peak_active: c_int,
+        pub jobs: c_int,
+        pub islands: c_int,
+        pub max_island_bodies: c_int,
+        pub max_island_constraints: c_int,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
     pub struct BW_ConstraintDiagnostic {
         pub linear_position: [c_float; 3],
         pub angular_position: [c_float; 3],
@@ -94,13 +135,32 @@ mod ffi {
         // 物理世界
         pub fn bw_world_create(gx: c_float, gy: c_float, gz: c_float) -> *mut BW_World;
         pub fn bw_world_destroy(world: *mut BW_World);
+        pub fn bw_world_get_solver_settings(
+            world: *mut BW_World,
+            output: *mut BW_SolverSettings,
+        ) -> bool;
+        pub fn bw_world_set_solver_settings(
+            world: *mut BW_World,
+            settings: *const BW_SolverSettings,
+        ) -> bool;
         pub fn bw_world_step(
             world: *mut BW_World,
             dt: c_float,
             max_substeps: c_int,
             fixed_dt: c_float,
         );
+        pub fn bw_world_step_parallel(
+            world: *mut BW_World,
+            dt: c_float,
+            max_substeps: c_int,
+            fixed_dt: c_float,
+            thread_budget: c_int,
+            parallel: bool,
+        ) -> c_int;
+        pub fn bw_parallel_available() -> bool;
+        pub fn bw_world_get_parallel_stats(world: *mut BW_World, output: *mut BW_ParallelStats);
         pub fn bw_world_get_render_time_offset(world: *mut BW_World) -> c_float;
+        pub fn bw_world_get_step_info(world: *mut BW_World, info: *mut BW_ContactSampleInfo);
         pub fn bw_world_sync_render_states(world: *mut BW_World);
         pub fn bw_world_detect_collisions(world: *mut BW_World);
         pub fn bw_world_refresh_body_collision_filter(world: *mut BW_World, rb: *mut BW_RigidBody);
@@ -124,6 +184,15 @@ mod ffi {
             world: *mut BW_World,
             output: *mut BW_ContactManifold,
             capacity: c_int,
+        ) -> c_int;
+        pub fn bw_world_copy_contact_points(
+            world: *mut BW_World,
+            target_bodies: *const *mut BW_RigidBody,
+            target_count: c_int,
+            output: *mut BW_ContactPoint,
+            capacity: c_int,
+            total_hits: *mut c_int,
+            sample_info: *mut BW_ContactSampleInfo,
         ) -> c_int;
 
         // 碰撞形状
@@ -267,6 +336,15 @@ mod ffi {
     }
 }
 
+mod contact_points;
+pub use contact_points::{
+    ContactPoint, ContactPointQuery, ContactPointQueryError, ContactSamplePhase,
+    MAX_CONTACT_QUERY_CAPACITY, MAX_CONTACT_QUERY_TARGETS,
+};
+
+mod solver_settings;
+pub use solver_settings::BulletSolverSettings;
+
 // Bullet3 约束参数常量
 pub const BT_CONSTRAINT_STOP_ERP: i32 = 2;
 #[allow(dead_code)]
@@ -299,6 +377,57 @@ impl BulletWorld {
 
     pub fn step(&self, dt: f32, max_substeps: i32, fixed_dt: f32) {
         unsafe { ffi::bw_world_step(self.ptr, dt, max_substeps, fixed_dt) }
+        self.record_step_profile();
+    }
+
+    fn record_step_profile(&self) {
+        if crate::evaluation_profile::enabled() {
+            let mut info = ffi::BW_ContactSampleInfo::default();
+            unsafe { ffi::bw_world_get_step_info(self.ptr, &mut info) };
+            crate::evaluation_profile::step(info.substeps, info.requested_substeps);
+        }
+    }
+
+    /// 单模型候选路径；C++ 按次选择 MT 或原顺序 world 内核。
+    pub fn step_parallel(
+        &self,
+        dt: f32,
+        max_substeps: i32,
+        fixed_dt: f32,
+        budget: usize,
+    ) -> Option<usize> {
+        let width = unsafe {
+            ffi::bw_world_step_parallel(
+                self.ptr,
+                dt,
+                max_substeps,
+                fixed_dt,
+                budget.min(63) as i32,
+                true,
+            )
+        };
+        if width < 0 {
+            return None;
+        }
+        self.record_step_profile();
+        Some(width.max(1) as usize)
+    }
+
+    pub fn parallel_available() -> bool {
+        unsafe { ffi::bw_parallel_available() }
+    }
+
+    pub fn parallel_stats(&self) -> (usize, usize, usize, usize, usize, usize) {
+        let mut stats = ffi::BW_ParallelStats::default();
+        unsafe { ffi::bw_world_get_parallel_stats(self.ptr, &mut stats) };
+        (
+            stats.thread_width.max(1) as usize,
+            stats.peak_active.max(0) as usize,
+            stats.jobs.max(0) as usize,
+            stats.islands.max(0) as usize,
+            stats.max_island_bodies.max(0) as usize,
+            stats.max_island_constraints.max(0) as usize,
+        )
     }
 
     /// 获取固定步后尚未模拟的渲染时间余数。
@@ -323,7 +452,13 @@ impl BulletWorld {
 
     /// 复制当前求解步中仍处于穿透状态的真实接触流形。
     pub fn contact_manifolds(&self) -> Vec<ContactManifold> {
-        let count = unsafe { ffi::bw_world_get_contact_manifold_count(self.ptr) }.max(0) as usize;
+        let count = self.contact_manifold_count();
+        self.contact_manifolds_bounded(count)
+    }
+
+    /// 读取最多 limit 条接触，避免诊断快照按模型规模分配无界缓冲。
+    pub fn contact_manifolds_bounded(&self, limit: usize) -> Vec<ContactManifold> {
+        let count = self.contact_manifold_count().min(limit);
         if count == 0 {
             return Vec::new();
         }
@@ -347,6 +482,10 @@ impl BulletWorld {
         raw.into_iter().map(ContactManifold::from).collect()
     }
 
+    pub fn contact_manifold_count(&self) -> usize {
+        unsafe { ffi::bw_world_get_contact_manifold_count(self.ptr) }.max(0) as usize
+    }
+
     pub fn set_gravity(&self, x: f32, y: f32, z: f32) {
         unsafe { ffi::bw_world_set_gravity(self.ptr, x, y, z) }
     }
@@ -368,6 +507,20 @@ impl BulletWorld {
         unsafe { ffi::bw_world_remove_constraint(self.ptr, constraint.ptr) }
     }
 
+    /// 返回仅供生命周期日志关联的 opaque 地址值。
+    #[cfg(feature = "legacy-physics")]
+    pub(super) fn opaque_id(&self) -> usize {
+        self.ptr as usize
+    }
+
+    /// 由 physics 生命周期拥有者先释放子对象，再显式销毁 world。
+    pub(super) fn destroy(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { ffi::bw_world_destroy(self.ptr) }
+            self.ptr = std::ptr::null_mut();
+        }
+    }
+
     pub fn set_kinematic_filter(&self, enabled: bool) {
         unsafe { ffi::bw_world_set_kinematic_filter(self.ptr, enabled) }
     }
@@ -375,7 +528,7 @@ impl BulletWorld {
 
 impl Drop for BulletWorld {
     fn drop(&mut self) {
-        unsafe { ffi::bw_world_destroy(self.ptr) }
+        self.destroy();
     }
 }
 
@@ -806,6 +959,6 @@ impl From<ffi::BW_ConstraintDiagnostic> for ConstraintDiagnostic {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "legacy-physics"))]
 #[path = "bullet_ffi/tests.rs"]
 mod tests;

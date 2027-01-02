@@ -8,6 +8,7 @@ import com.shiroha.mmdskin.compat.tacz.TaczThirdPersonGunTransform;
 import com.shiroha.mmdskin.config.ModelConfigData;
 import com.shiroha.mmdskin.model.runtime.ManagedModel;
 import com.shiroha.mmdskin.player.runtime.FirstPersonManager;
+import com.shiroha.mmdskin.stage.domain.timeline.PropTimeline.Offset;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -69,27 +70,32 @@ public class ItemRenderHelper {
     public static void renderItems(AbstractClientPlayer player, ManagedModel model,
                                    PoseStack matrixStack, MultiBufferSource vertexConsumers,
                                    int packedLight, float heldItemScale, float tickDelta, float modelScale) {
+        // First-person TaCZ owns its gun draw and aiming transform.
+        boolean taczFirstPerson = player == Minecraft.getInstance().player
+                && FirstPersonManager.shouldRenderFirstPerson()
+                && TaczGunDetector.isGun(player.getMainHandItem());
+
+        // A separate PMX prop is rendered at the main-hand bone; the player
+        // character PMX (and its request key) is never replaced.
+        boolean mainHandReplaced = !taczFirstPerson
+                && HeldItemPmxRenderer.renderMainHand(
+                        player, model, matrixStack, packedLight, tickDelta);
+        if (mainHandReplaced) {
+            renderHandItem(player, model, matrixStack, vertexConsumers,
+                    packedLight, InteractionHand.OFF_HAND, heldItemScale);
+            return;
+        }
+
+        // Missing, loading or failed prop: fall back to the existing item renderer.
         if (externalItemRenderer.renderItems(player, model, matrixStack, vertexConsumers,
                 packedLight, tickDelta, modelScale, heldItemScale)) {
             return;
         }
 
-        renderHandItem(
-                player,
-                model,
-                matrixStack,
-                vertexConsumers,
-                packedLight,
-                InteractionHand.MAIN_HAND,
-                heldItemScale);
-        renderHandItem(
-                player,
-                model,
-                matrixStack,
-                vertexConsumers,
-                packedLight,
-                InteractionHand.OFF_HAND,
-                heldItemScale);
+        renderHandItem(player, model, matrixStack, vertexConsumers,
+                packedLight, InteractionHand.MAIN_HAND, heldItemScale);
+        renderHandItem(player, model, matrixStack, vertexConsumers,
+                packedLight, InteractionHand.OFF_HAND, heldItemScale);
     }
 
     public static boolean applyMmdHandMatrix(ManagedModel model, PoseStack matrixStack, InteractionHand hand) {
@@ -107,6 +113,71 @@ public class ItemRenderHelper {
         return convertToMatrix4f(runtimeBridge, handMat, model.entityState().matBuffer);
     }
 
+    public static void applyPropAttachment(ManagedModel model, PoseStack stack, String boneName) {
+        stack.last().pose().mul(getPropAttachment(model, boneName));
+    }
+
+    public static Matrix4f getPropAttachment(ManagedModel model, String boneName) {
+        return resolvePropAttachment(matrixPort,model.modelInstance().getModelHandle(),
+                model.entityState().rightHandMat,model.entityState().matBuffer,boneName);
+    }
+
+    public static Matrix4f getTimelinePropAttachment(ManagedModel model, String boneName) {
+        return resolvePropAttachment(matrixPort,model.modelInstance().getModelHandle(),
+                model.entityState().rightHandMat,model.entityState().matBuffer,boneName,false);
+    }
+
+    public static Matrix4f propLocalTransform(Matrix4f attachment, ModelConfigData config, Offset offset) {
+        return new Matrix4f(attachment)
+                .translate(config.heldPmxOffsetX, config.heldPmxOffsetY, config.heldPmxOffsetZ)
+                .rotateXYZ(config.heldPmxRotX * DEG_TO_RAD, config.heldPmxRotY * DEG_TO_RAD, config.heldPmxRotZ * DEG_TO_RAD)
+                .translate(offset.x(), offset.y(), offset.z())
+                .rotateXYZ(offset.rotationX() * DEG_TO_RAD, offset.rotationY() * DEG_TO_RAD, offset.rotationZ() * DEG_TO_RAD);
+    }
+
+    /** Transform before the prop renderer applies its own model scale. */
+    public static boolean usesIndependentPropSpace(boolean stage,com.shiroha.mmdskin.stage.domain.timeline.PropTimeline.Attachment attachment) {
+        return stage && attachment==null;
+    }
+
+    public static Matrix4f propRenderTransform(Matrix4f attachment,ModelConfigData config,Offset offset,
+                                               float ownerScale,boolean independent) {
+        float scale=config.heldItemScale*config.heldPmxScale;
+        // Stage props share the actor's PMX origin until the timeline explicitly attaches the whole model.
+        // The prop renderer supplies its own scale; cancel only the actor scale already on the stack.
+        if(independent) return new Matrix4f().scaling(scale/ownerScale);
+        return propLocalTransform(attachment,config,offset).scale(10*scale);
+    }
+
+    static Matrix4f propPhysicsTransform(Matrix4f attachment, ModelConfigData config, float ownerScale, float propScale) {
+        return propPhysicsTransform(propLocalTransform(attachment,config,Offset.IDENTITY),
+                10.0f * config.heldItemScale * config.heldPmxScale,ownerScale,propScale);
+    }
+
+    static Matrix4f propPhysicsTransform(Matrix4f local, float scale, float ownerScale, float propScale) {
+        return new Matrix4f().scaling(ownerScale).mul(local).scale(scale * propScale);
+    }
+
+    static void syncPropPhysics(ManagedModel owner, ManagedModel prop, Matrix4f local) {
+        ByteBuffer buffer = owner.entityState().matBuffer;
+        buffer.clear();
+        buffer.order(ByteOrder.LITTLE_ENDIAN);
+        local.get(0, buffer);
+        matrixPort.setPropPhysicsAttachment(prop.modelInstance().getModelHandle(), owner.modelInstance().getModelHandle(), buffer);
+    }
+
+    static Matrix4f resolvePropAttachment(NativeMatrixPort port,long modelHandle,long matrix,ByteBuffer buffer,String boneName) {
+        return resolvePropAttachment(port,modelHandle,matrix,buffer,boneName,true);
+    }
+
+    static Matrix4f resolvePropAttachment(NativeMatrixPort port,long modelHandle,long matrix,ByteBuffer buffer,String boneName,boolean fallback) {
+        if (boneName != null && !boneName.isEmpty()
+                && port.populateBoneMatrix(modelHandle, matrix, boneName)) return convertToMatrix4f(port,matrix,buffer);
+        if (!fallback) return null;
+        port.populateHandMatrix(modelHandle,matrix,true);
+        return convertToMatrix4f(port,matrix,buffer);
+    }
+
     private static void renderHandItem(AbstractClientPlayer player, ManagedModel model,
                                           PoseStack matrixStack, MultiBufferSource vertexConsumers,
                                           int packedLight, InteractionHand hand, float heldItemScale) {
@@ -114,7 +185,6 @@ public class ItemRenderHelper {
         if (itemStack.isEmpty()) {
             return;
         }
-
         // 本地第一人称 TaCZ 枪模由 TaCZ 自己定位瞄具；这里跳过主手，避免重复绘制第三人称物品模型。
         if (hand == InteractionHand.MAIN_HAND
                 && player == Minecraft.getInstance().player

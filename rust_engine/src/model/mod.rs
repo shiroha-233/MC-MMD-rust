@@ -1,14 +1,19 @@
 //! MMD 模型运行时管理
 
+mod eye_outline;
 mod first_person_mesh;
+pub mod hair_geometry;
 pub(crate) mod hand_attachment;
 mod loader;
+mod lod;
 mod material;
 mod runtime;
 mod submesh;
 pub mod tacz_arm_targets;
 
 mod bone_mapping;
+mod gltf_loader;
+mod rig_mapping;
 mod vrm_extensions;
 mod vrm_loader;
 mod vrm_material;
@@ -16,9 +21,12 @@ mod vrm_mesh;
 mod vrm_morph;
 mod vrm_skeleton;
 
+pub use gltf_loader::load_gltf;
 pub use loader::load_pmx;
+pub(crate) use lod::{set_lod_cache_dir, LodMesh};
 pub use material::MmdMaterial;
 pub use runtime::{MmdModel, ModelVrDebugSnapshot};
+pub(crate) use runtime::{LocomotionInput, MAX_LOCOMOTION_SURFACES};
 pub use submesh::SubMesh;
 pub use vrm_extensions::{
     ColliderShape, ConstraintAxis, ExpressionOverride, FirstPersonConfig,
@@ -38,6 +46,7 @@ pub struct RuntimeVertex {
     pub position: Vec3,
     pub normal: Vec3,
     pub uv: Vec2,
+    pub edge_scale: f32,
 }
 
 /// 模型顶点骨骼权重

@@ -9,12 +9,14 @@ import com.shiroha.mmdskin.fabric.maid.MaidCompatMixinPlugin;
 import com.shiroha.mmdskin.fabric.network.MmdSkinNetworkPack;
 import com.shiroha.mmdskin.player.sync.PlayerModelSyncService;
 import com.shiroha.mmdskin.player.runtime.MmdSkinRendererPlayerHelper;
+import com.shiroha.mmdskin.player.vfx.PlayerVfxClientRuntime;
 import com.shiroha.mmdskin.render.bootstrap.ClientRenderRuntime;
 import com.shiroha.mmdskin.stage.client.StageClientRuntime;
 import com.shiroha.mmdskin.stage.client.camera.MMDCameraController;
 import com.shiroha.mmdskin.ui.QuickModelSwitcher;
 import com.shiroha.mmdskin.ui.config.ModelSelectorConfig;
 import com.shiroha.mmdskin.ui.network.NetworkOpCode;
+import com.shiroha.mmdskin.ui.notice.UsageNotice;
 import com.shiroha.mmdskin.ui.wheel.ConfigWheelScreen;
 import com.shiroha.mmdskin.ui.wheel.MaidConfigWheelScreen;
 import net.fabricmc.api.EnvType;
@@ -56,10 +58,15 @@ final class FabricClientRuntimeHooks {
     }
 
     private void onClientTick(Minecraft minecraft) {
+        // Must run before the player == null check so world switches & deferred reloads always drain.
+        PlayerVfxClientRuntime.get().onClientTick(minecraft);
+
         LocalPlayer player = minecraft.player;
         if (player == null) {
             return;
         }
+
+        UsageNotice.tick(minecraft);
 
         ClientRenderRuntime.get().modelRepository().tick();
         StageClientRuntime.get().animSyncHelper().tickPending();
@@ -116,6 +123,8 @@ final class FabricClientRuntimeHooks {
     }
 
     private void onDisconnect() {
+        PlayerVfxClientRuntime.get().onDisconnect();
+        com.mojang.blaze3d.systems.RenderSystem.recordRenderCall(com.shiroha.mmdskin.render.outline.OutlineCoverage::release);
         MaidMMDModelManager.clearAll();
         VerifiedMaidDirectory.clearSession();
         MMDCameraController.getInstance().exitStageMode();

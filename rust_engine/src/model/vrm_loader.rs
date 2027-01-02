@@ -248,6 +248,7 @@ pub fn load_vrm_with_extensions<P: AsRef<Path>>(path: P) -> Result<LoadedVrmMode
     let update_positions: Vec<Vec3> = mesh.vertices.iter().map(|v| v.position).collect();
     let update_normals: Vec<Vec3> = mesh.vertices.iter().map(|v| v.normal).collect();
     let update_uvs: Vec<Vec2> = mesh.vertices.iter().map(|v| v.uv).collect();
+    let edge_scales: Vec<f32> = mesh.vertices.iter().map(|v| v.edge_scale).collect();
 
     let mut model = MmdModel::new();
     model.name = name;
@@ -263,6 +264,7 @@ pub fn load_vrm_with_extensions<P: AsRef<Path>>(path: P) -> Result<LoadedVrmMode
     model.update_positions = update_positions;
     model.update_normals = update_normals;
     model.update_uvs = update_uvs;
+    model.edge_scales = edge_scales;
     model.bone_manager = bone_manager;
     model.morph_manager = morph_manager;
 
@@ -271,6 +273,7 @@ pub fn load_vrm_with_extensions<P: AsRef<Path>>(path: P) -> Result<LoadedVrmMode
         .set_material_count(model.materials.len());
     model.morph_manager.set_vertex_count(model.vertices.len());
     model.init_material_visibility();
+    model.build_lod_meshes();
     model.initialize_animation();
     model.tick_animation(0.0);
     model.initialize_vrm_runtime(vrm_ext.clone());
